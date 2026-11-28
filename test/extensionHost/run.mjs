@@ -37,6 +37,7 @@ try {
     console.log(`Test run data: ${runDirectory}`);
     await runTests({
         version: '1.134.0',
+        vscodeExecutablePath: process.env.VSCODE_EXECUTABLE,
         cachePath: cacheDirectory,
         extensionDevelopmentPath,
         extensionTestsPath: path.join(testDirectory, 'suite.cjs'),

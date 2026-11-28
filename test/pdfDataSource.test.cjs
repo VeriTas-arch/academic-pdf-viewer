@@ -62,22 +62,32 @@ test('reads HEAD and index PDFs after their entire parent directory is deleted',
     fs.rmdirSync(path.join(root, 'retired/nested'));
     fs.rmdirSync(path.join(root, 'retired'));
     for (const ref of ['HEAD', '', '~']) {
-        const { readPdfData } = loadSource('extension/pdfDataSource.ts', vscode);
-        assert.equal(Buffer.from(await readPdfData(uri('retired/nested/paper.pdf', ref))).toString(), '%PDF-fixture');
+        const { preparePdfData, readPdfData } = loadSource('extension/pdfDataSource.ts', vscode);
+        const revision = uri('retired/nested/paper.pdf', ref);
+        revision.fsPath += '.git';
+        const source = await preparePdfData(revision);
+        assert.equal(source.filename, 'paper.pdf');
+        assert.equal(Buffer.from(await readPdfData(revision, undefined, source)).toString(), '%PDF-fixture');
     }
 });
 
 test('uses literal Git paths and preserves missing-revision versus invalid-ref behavior', async t => {
     const { git, write, uri } = fixture(t);
     for (const name of ['论文 space [1].pdf', 'missing1.pdf', 'paper.pdf']) write(name, name);
+    write('empty.pdf', '');
     git(['add', '--all']);
     git(['-c', 'user.name=PDF Test', '-c', 'user.email=pdf-test@localhost', 'commit', '-qm', 'fixture']);
-    const { readPdfData } = loadSource('extension/pdfDataSource.ts', vscode);
+    const { preparePdfData, readPdfData } = loadSource('extension/pdfDataSource.ts', vscode);
     for (const ref of ['HEAD', '~']) {
         for (const name of ['论文 space [1].pdf', 'paper.pdf']) {
             assert.equal(Buffer.from(await readPdfData(uri(name, ref))).toString(), name);
         }
-        assert.equal((await readPdfData(uri('missing[1].pdf', ref))).byteLength, 0);
+        for (const [name, missing] of [['empty.pdf', false], ['missing[1].pdf', true]]) {
+            const revision = uri(name, ref);
+            const source = await preparePdfData(revision);
+            assert.equal(source.isMissingRevision === true, missing);
+            assert.equal((await readPdfData(revision, undefined, source)).byteLength, 0);
+        }
         assert.equal((await readPdfData(uri(':(glob)paper.pdf', ref))).byteLength, 0);
     }
     await assert.rejects(readPdfData(uri('absent.pdf', 'refs/heads/not-a-real-ref')), /Git rev-parse failed/);

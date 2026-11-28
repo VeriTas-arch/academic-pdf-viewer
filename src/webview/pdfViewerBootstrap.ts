@@ -6,6 +6,7 @@
     }
 
     interface ViewerWindow {
+        PDFViewerApplication?: PdfJsApplication;
         PDFViewerApplicationOptions?: ViewerOptions;
     }
 
@@ -19,6 +20,7 @@
     }
 
     type DocumentLoadMessage = Extract<AcademicExtensionToWebviewMessage, { type: "document.load" | "document.loadRange" }>;
+    const openError = "Unable to open the PDF. Use PDF: Reload to try again.";
     type DocumentStartMessage = DocumentLoadMessage | Extract<AcademicExtensionToWebviewMessage, { type: "document.loadError" }>;
     type SyncTexForwardMessage = Extract<AcademicExtensionToWebviewMessage, { type: "synctex.forward" }>;
     type SyncTexForwardIdentity = Pick<SyncTexForwardMessage, "requestId" | "loadId">;
@@ -32,8 +34,12 @@
 
         options.set("disablePreferences", true);
         options.set("defaultUrl", "");
+        options.set("localeProperties", { lang: config.language });
         options.set("disableHistory", true);
         options.set("enableScripting", false);
+        options.set("annotationEditorMode", pdfjsLib.AnnotationEditorType.DISABLE);
+        options.set("enableComment", false);
+        options.set("enableSignatureEditor", false);
         options.set("cMapUrl", config.cMapUrl);
         options.set("iccUrl", config.iccUrl);
         options.set("imageResourcesPath", config.imageResourcesPath);
@@ -41,7 +47,6 @@
         options.set("wasmUrl", config.wasmUrl);
         options.set("workerSrc", config.workerSrc);
         options.set("cursorToolOnLoad", 0);
-        options.set("defaultZoomValue", "auto");
         options.set("scrollModeOnLoad", 0);
         options.set("spreadModeOnLoad", 0);
         options.set("sidebarViewOnLoad", 0);
@@ -315,8 +320,13 @@
     };
     let handleHostMessage: ((message: AcademicExtensionToWebviewMessage) => void) | undefined;
     let earlyLoad: DocumentStartMessage | undefined;
+    const lifetime = new AbortController();
     subscribe(message => {
-        if (handleHostMessage) {
+        if (lifetime.signal.aborted) {
+            if (message.type === "document.loadRange") {
+                releaseUnopenedRange(message);
+            }
+        } else if (handleHostMessage) {
             handleHostMessage(message);
         } else if (message.type === "document.load" || message.type === "document.loadRange"
             || message.type === "document.loadError") {
@@ -332,31 +342,48 @@
     const prepareWorkerSource = async (): Promise<void> => {
         const localWorkerSrc = config.workerSrc;
         try {
-            const response = await fetch(localWorkerSrc);
+            const response = await fetch(localWorkerSrc, { signal: lifetime.signal });
             if (!response.ok) {
                 throw new Error(`Could not read the bundled PDF worker (${response.status}).`);
             }
 
             const source = await response.arrayBuffer();
+            if (lifetime.signal.aborted) {
+                return;
+            }
             workerBlobUrl = URL.createObjectURL(new Blob([source], {
                 type: "text/javascript"
             }));
             config.workerSrc = workerBlobUrl;
         } catch (error) {
+            if (lifetime.signal.aborted) {
+                return;
+            }
             console.warn("Could not start the bundled PDF worker. Falling back to PDF.js's main-thread worker.", error);
             await import(localWorkerSrc);
         }
     };
     const workerSourceReady = prepareWorkerSource().catch((error: unknown) => ({ error }));
-    window.addEventListener("pagehide", () => {
+    window.addEventListener("pagehide", event => {
+        if (event.persisted) {
+            return;
+        }
+        lifetime.abort();
+        releaseUnopenedRange(earlyLoad);
+        earlyLoad = undefined;
         if (workerBlobUrl) {
             URL.revokeObjectURL(workerBlobUrl);
             workerBlobUrl = null;
         }
-    }, { once: true });
+    });
     const configureOnViewerLoaded = (event: Event): void => {
         const detail = (event as CustomEvent<{ source?: ViewerWindow }>).detail;
-        configureViewerOptions(detail?.source ?? window, config);
+        const target = detail?.source ?? window;
+        configureViewerOptions(target, config);
+        if (target.PDFViewerApplication) {
+            // PDF.js binds this handler at startup for Save, SaveAs actions and close.
+            target.PDFViewerApplication.downloadOrSave = () => Promise.resolve();
+        }
     };
     document.addEventListener("webviewerloaded", configureOnViewerLoaded, { once: true });
     try {
@@ -395,7 +422,66 @@
             : "pages";
 
         await application.initializedPromise;
+        if (lifetime.signal.aborted) {
+            return;
+        }
 
+        let jumpSequence = 0;
+        application.eventBus.on<{ source: PdfJsViewer; pageNumber: number; previous: number }>(
+            "pagechanging", ({ source, pageNumber, previous }) => {
+                const target = source.getPageView(pageNumber - 1);
+                if (Math.abs(pageNumber - previous) < 2 || target?.renderingState !== 0) {
+                    return;
+                }
+                const sequence = ++jumpSequence;
+                // PDF.js scrolls after dispatching pagechanging. Start its visible-page queue in the same turn.
+                queueMicrotask(() => {
+                    if (sequence === jumpSequence && source.getPageView(source.currentPageNumber - 1) === target
+                        && target.renderingState === 0) {
+                        source.forceRendering();
+                    }
+                });
+            }
+        );
+        application.eventBus.on<{ source: PdfJsViewer }>("pagesdestroy", ({ source }) => {
+            for (const view of source.getCachedPageViews()) {
+                view.destroy();
+            }
+        });
+
+        const readOnlyPages = new WeakSet<PdfJsPage>();
+        application.eventBus.on<{ source: PdfJsPageView }>("pagerender", ({ source }) => {
+            const page = source.pdfPage;
+            if (!page || readOnlyPages.has(page)) {
+                return;
+            }
+            readOnlyPages.add(page);
+            const getAnnotations = page.getAnnotations.bind(page);
+            page.getAnnotations = async options => {
+                const annotations = await getAnnotations(options);
+                for (const annotation of annotations) {
+                    // PDF.js can reset even read-only fields from a PDF link.
+                    if (annotation.resetForm) {
+                        delete annotation.resetForm;
+                    }
+                }
+                return annotations;
+            };
+        });
+        const lockFormFields = ({ source }: { source: PdfJsPageView }): void => {
+            // Native widgets also display values from PDFs without saved field appearances.
+            for (const field of source.div.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>(
+                ".annotationLayer :is(input, textarea, select)[data-element-id], .xfaLayer :is(input, textarea, select, button)"
+            )) {
+                if (field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && field.type === "text")) {
+                    field.readOnly = true;
+                } else {
+                    field.disabled = true;
+                }
+            }
+        };
+        application.eventBus.on("xfalayerrendered", lockFormFields);
+        application.eventBus.on("annotationlayerrendered", lockFormFields);
         application.eventBus.on<{ source: PdfJsPageView }>("annotationlayerrendered", event => {
             pdfjsAdapter.scaleLinkBorders(event.source);
         });
@@ -419,25 +505,14 @@
         let documentLoadStartFrame: number | null = null;
         let rangeTransport: ReturnType<Window["createAcademicPdfRangeTransport"]> | undefined;
         let rangeClosing: Promise<void> | undefined;
-        let cancelRangeWait: (() => void) | undefined;
+        let cancelLoadWait: (() => void) | undefined;
         let replacementView: ViewerState | null = null;
-        const closeRangedDocument = (readFailed = false): void => {
-            if (rangeClosing) {
-                if (readFailed) {
-                    // close() may already be waiting for a save on the failed source.
-                    void application.pdfLoadingTask?.destroy().catch(error => console.error(error));
-                }
-                return;
-            }
-            if (!rangeTransport) {
+        const closeRangedDocument = (): void => {
+            if (rangeClosing || !rangeTransport) {
                 return;
             }
             const closing = rangeTransport;
-            cancelRangeWait?.();
-            if (readFailed) {
-                application.pdfDocument?.annotationStorage.resetModified();
-            }
-            // PDF.js saves edited forms before destroying the task and its transport.
+            cancelLoadWait?.();
             rangeClosing = application.close().catch(error => {
                 console.error("Could not close the PDF range loading task.", error);
             }).finally(() => {
@@ -445,7 +520,18 @@
                 rangeTransport = undefined;
             });
         };
-        window.addEventListener("pagehide", () => rangeTransport?.range.abort(), { once: true });
+        lifetime.signal.addEventListener("abort", () => {
+            releaseUnopenedRange(pendingDocumentLoad);
+            pendingDocumentLoad = null;
+            if (documentLoadStartFrame !== null) {
+                cancelAnimationFrame(documentLoadStartFrame);
+            }
+            cancelLoadWait?.();
+            rangeTransport?.range.abort();
+            if (application.pdfLoadingTask) {
+                void application.close().catch(error => console.error("Could not close the PDF viewer.", error));
+            }
+        }, { once: true });
         application.eventBus.on<{ query: unknown }>("find", event => {
             rangeTransport?.setSearchPrefetch(typeof event.query === "string" && event.query.length > 0);
         });
@@ -517,7 +603,7 @@
             completedDocumentLoadId = message.loadId;
             completedDocumentAvailable = available;
             window.dispatchEvent(new CustomEvent("academic-pdf-document-loaded", {
-                detail: { loadId: message.loadId, available },
+                detail: { loadId: message.loadId, fingerprint: message.fingerprint, available },
             }));
             drainSyncTexForward();
         };
@@ -534,7 +620,7 @@
         };
 
         const isLatestDocumentLoad = (message: DocumentLoadMessage): boolean => (
-            message.loadId === latestDocumentLoadId
+            !lifetime.signal.aborted && message.loadId === latestDocumentLoadId
         );
         const processDocumentLoad = async (message: DocumentLoadMessage): Promise<void> => {
             const startedAt = performance.now();
@@ -547,19 +633,21 @@
             if (rangeClosing) {
                 await rangeClosing;
                 rangeClosing = undefined;
+            } else if (application.pdfLoadingTask) {
+                // Recheck the load after closing the old document, before open can create another Worker.
+                try {
+                    await application.close();
+                } catch (error) {
+                    releaseUnopenedRange(message);
+                    throw error;
+                }
             }
             if (!isLatestDocumentLoad(message)) {
                 releaseUnopenedRange(message);
                 return;
             }
-            if (message.type === "document.load" && message.isEmptyRevision) {
-                if (application.pdfLoadingTask) {
-                    await application.close();
-                }
-                if (!isLatestDocumentLoad(message)) {
-                    return;
-                }
-                showDocumentState("This file does not exist in this revision.");
+            if (message.type === "document.load" && message.data.byteLength === 0) {
+                showDocumentState(message.isEmptyRevision ? "This file does not exist in this revision." : openError);
                 completeDocumentLoad(message, false);
                 return;
             }
@@ -571,7 +659,9 @@
                     firstPageStart = startedAt;
                 }
                 pdfjsAdapter.setDocumentFingerprint(pdfDocument, message.fingerprint);
-                return oldLoad.call(this, pdfDocument);
+                const result = oldLoad.call(this, pdfDocument);
+                pdfjsAdapter.coordinateHistoryWrites(this);
+                return result;
             };
 
             let resolveDocumentInit!: (value: Promise<void>) => void;
@@ -584,22 +674,19 @@
             };
             application.eventBus.on("documentinit", onDocumentInit);
 
-            let input: Record<string, unknown> = { data: new Uint8Array(message.data) };
-            let interrupted: Promise<boolean> | undefined;
-            const waitForLoadStep = (promise: Promise<unknown>): Promise<boolean> => {
-                const completed = promise.then(() => true);
-                return interrupted ? Promise.race([completed, interrupted]) : completed;
-            };
+            let input: Record<string, unknown> = { data: new Uint8Array(message.data), filename: message.filename };
+            const interrupted = new Promise<boolean>(resolve => { cancelLoadWait = () => resolve(false); });
+            const waitForLoadStep = (promise: Promise<unknown>): Promise<boolean> =>
+                Promise.race([promise.then(() => true), interrupted]);
             try {
                 if (message.type === "document.loadRange") {
-                    interrupted = new Promise(resolve => { cancelRangeWait = () => resolve(false); });
                     rangeTransport = window.createAcademicPdfRangeTransport(message, error => {
                         if (isLatestDocumentLoad(message)) {
                             showDocumentState("Unable to read the PDF. Use PDF: Reload to try again.");
                             console.error("Could not read the PDF range.", error);
                             completeDocumentLoad(message, false);
                         }
-                        closeRangedDocument(true);
+                        closeRangedDocument();
                     });
                     input = { range: rangeTransport.range, rangeChunkSize: 64 * 1024, disableStream: true, disableAutoFetch: true };
                 }
@@ -636,7 +723,7 @@
                 }
                 throw error;
             } finally {
-                cancelRangeWait = undefined;
+                cancelLoadWait = undefined;
                 application.eventBus.off("documentinit", onDocumentInit);
                 application.load = oldLoad;
             }
@@ -652,7 +739,10 @@
                         continue;
                     }
                     console.error("Failed to load PDF document.", error);
-                    completeDocumentLoad(message, false);
+                    if (completedDocumentLoadId !== message.loadId) {
+                        showDocumentState(openError);
+                        completeDocumentLoad(message, false);
+                    }
                 }
             }
         };
@@ -719,7 +809,7 @@
             performance.clearMeasures(firstPageMeasure);
             if (message.type === "document.loadError") {
                 pendingDocumentLoad = null;
-                showDocumentState("Unable to open the PDF. Use PDF: Reload to try again.");
+                showDocumentState(openError);
                 return;
             }
             clearSyncTexTarget();

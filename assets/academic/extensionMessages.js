@@ -11,11 +11,15 @@
             return false;
         }
         switch (value.type) {
+            case "selection.copyParagraph":
+                return isPositiveInteger(value.requestId);
+            case "selection.configure":
+                return value.copyMode === "original" || value.copyMode === "paragraph";
             case "navigation.back":
             case "navigation.forward":
                 return true;
             case "navigation.configure":
-                return typeof value.mouseButtonsEnabled === "boolean"
+                return typeof value.defaultAltShortcuts === "boolean" && typeof value.mouseButtonsEnabled === "boolean"
                     && (value.mouseButtonMapping === "standard" || value.mouseButtonMapping === "swapped");
             case "sidebar.configure":
                 return isSidebarView(value.defaultSidebar);
@@ -35,7 +39,7 @@
                 return isPositiveInteger(value.loadId)
                     && typeof value.isEmptyRevision === "boolean"
                     && isPdfData(value.data, value.isEmptyRevision)
-                    && isBoundedNonEmptyString(value.fingerprint)
+                    && isBoundedNonEmptyString(value.fingerprint) && isBoundedNonEmptyString(value.filename)
                     && typeof value.preserveView === "boolean";
             case "document.loadRange":
                 return isPositiveInteger(value.loadId)
@@ -67,9 +71,15 @@
                     && isPositiveInteger(value.pageNumber)
                     && isNormalizedNumber(value.pageRatio)
                     && isNormalizedNumber(value.documentRatio);
+            case "diff.alignmentSource":
+                return isPositiveInteger(value.loadId) && value.data instanceof ArrayBuffer
+                    && value.data.byteLength <= maximumPdfBytes;
             case "diff.navigate":
                 return isPositiveInteger(value.sessionId)
                     && isDiffNavigationDirection(value.direction);
+            case "diff.scanStatus":
+                return isPositiveInteger(value.sessionId) && isPositiveInteger(value.requestId)
+                    && (value.status === "noPrevious" || value.status === "noNext" || value.status === "idle");
             case "diff.scanForChange":
                 return isPositiveInteger(value.sessionId)
                     && isPositiveInteger(value.requestId)
@@ -157,7 +167,7 @@
     function isPdfData(value, isEmptyRevision) {
         return value instanceof ArrayBuffer
             && value.byteLength <= maximumPdfBytes
-            && (value.byteLength === 0) === isEmptyRevision;
+            && (!isEmptyRevision || value.byteLength === 0);
     }
     function isPositiveInteger(value) {
         return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
@@ -214,6 +224,12 @@
             },
             post(message) {
                 (vscode ??= acquireVsCodeApi()).postMessage(message);
+            },
+            getState() {
+                return (vscode ??= acquireVsCodeApi()).getState();
+            },
+            setState(state) {
+                (vscode ??= acquireVsCodeApi()).setState(state);
             },
         };
     }

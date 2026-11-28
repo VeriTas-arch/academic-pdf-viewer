@@ -78,6 +78,7 @@ async function main(): Promise<void> {
     if (command === 'verify') {
         requireNoArguments(args, command);
         const metadata = await verifyInstalledVendor();
+        await applyReaderPatch(libraryPath, true);
         console.log(`[pdfjs] Verified bundled PDF.js ${metadata.version}.`);
         return;
     }
@@ -176,6 +177,7 @@ async function updateVendor(options: { version: string; sha256?: string }): Prom
         };
         await copyDistribution(distributionRoot, candidateLibrary, metadata);
         await cp(join(libraryPath, 'pdf.css'), join(candidateLibrary, 'pdf.css'));
+        await applyReaderPatch(candidateLibrary);
         await verifyVendorTree(candidateLibrary, metadata);
 
         const nextMetadataPath = join(stagingPath, 'vendor.json');
@@ -306,6 +308,13 @@ async function verifyInstalledVendor(): Promise<VendorMetadata> {
     const metadata = parseMetadata(JSON.parse(await readFile(metadataPath, 'utf8')) as unknown);
     await verifyVendorTree(libraryPath, metadata);
     return metadata;
+}
+
+async function applyReaderPatch(root: string, verifyOnly = false): Promise<void> {
+    // Apply only to the staged official distribution. Reverse-check the installed copy offline.
+    await runFile('git', ['apply', ...(verifyOnly ? ['--reverse', '--check'] : []),
+        '--ignore-space-change', `--directory=${toPortablePath(relative(projectRoot, root))}`,
+        join(projectRoot, 'scripts', 'pdfjs-reader.patch')], { cwd: projectRoot, windowsHide: true });
 }
 
 async function verifyVendorTree(root: string, metadata: VendorMetadata): Promise<void> {

@@ -1,4 +1,3 @@
-import { basename } from 'node:path';
 import * as vscode from 'vscode';
 
 import {
@@ -8,6 +7,7 @@ import {
     isWebviewToExtensionMessage,
     normalizeLinkPreviewResolutionScale,
     sanitizePdfDiffChanges,
+    type CopyMode,
     type DiffNavigationDirection,
     type ExtensionToWebviewMessage,
     type MouseButtonMapping,
@@ -54,6 +54,8 @@ interface PanelState {
     ranges: Map<number, { file: PdfRangeFile; lastRequestId: number; inFlight: number }>;
     latestDocumentLoadId?: number;
     postedDocumentLoadId?: number;
+    paragraphCopyRequest?: number;
+    alignmentLoadId?: number;
     pendingSyncTexForward?: PendingSyncTexForward;
     pendingSyncTexContextMenu?: PendingSyncTexContextMenu;
     reloadCancellation?: vscode.CancellationTokenSource;
@@ -74,6 +76,7 @@ class PdfDocument implements vscode.CustomDocument {
 
     constructor(
         public readonly uri: vscode.Uri,
+        public readonly filename: string,
         public size: number,
         public source?: PdfDataSource,
     ) { }
@@ -93,6 +96,7 @@ interface DiffPairSession {
     originalInfo: DiffPanelInfo;
     modifiedInfo: DiffPanelInfo;
     highlightsEnabled: boolean;
+    navigationPanel?: vscode.WebviewPanel;
     sessionId?: number;
     restoredLoadIds?: readonly [number, number];
 }
@@ -105,6 +109,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
     private readonly navigationKeyLocks = new Map<NavigationDirection, ReturnType<typeof setTimeout>>();
     private nextDiffSessionId = 1;
     private nextDocumentLoadId = 1;
+    private lastParagraphCopyRequest = 0;
     private nextSyncTexRequestId = 1;
     private activePanel: vscode.WebviewPanel | undefined;
     private readonly diffContext = new Map<string, boolean>();
@@ -142,7 +147,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         token: vscode.CancellationToken,
     ): Promise<PdfDocument> {
         const source = await preparePdfData(uri, token);
-        return new PdfDocument(uri, source.size, source);
+        return new PdfDocument(uri, source.filename, source.size, source);
     }
 
     private isRemoteFile(uri: vscode.Uri): boolean {
@@ -159,7 +164,6 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                 if (document.pendingData === pending) {
                     document.data = data;
                     document.size = data.byteLength;
-                    document.source = undefined;
                 }
                 return data;
             }).finally(() => {
@@ -241,10 +245,12 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
             this.context.extensionUri,
             panel.webview,
             {
+                copyMode: this.getCopyMode(),
                 diffRole: this.diffPanelInfo(panel)?.role,
                 diffLabel: this.diffPanelInfo(panel)?.label,
                 linkPreviewEnabled: this.isLinkPreviewEnabled(document.uri),
                 linkPreviewResolutionScale: this.getLinkPreviewResolutionScale(document.uri),
+                defaultAltShortcuts: this.defaultAltShortcutsEnabled(),
                 mouseNavigationEnabled: this.isMouseNavigationEnabled(),
                 mouseButtonMapping: this.getMouseButtonMapping(),
                 defaultSidebar: this.getDefaultSidebar(),
@@ -317,8 +323,9 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         }
 
         const sessionId = this.beginDiffSession(session);
+        const modifiedIsEmptyRevision = modifiedDocument.source?.isMissingRevision === true;
         const modifiedMessage: ExtensionToWebviewMessage = enabled
-            ? modifiedDocument.data.byteLength === 0
+            ? modifiedIsEmptyRevision
                 ? {
                     type: 'diff.setEnabled',
                     enabled: true,
@@ -332,7 +339,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                     sessionId,
                     role: 'modified',
                     originalData: toArrayBuffer(originalDocument.data),
-                    originalIsEmptyRevision: originalDocument.data.byteLength === 0,
+                    originalIsEmptyRevision: originalDocument.source?.isMissingRevision === true,
                     modifiedIsEmptyRevision: false,
                 }
             : { type: 'diff.setEnabled', enabled: false, sessionId };
@@ -342,7 +349,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                 enabled: true,
                 sessionId,
                 role: 'original',
-                allPagesChanged: modifiedDocument.data.byteLength === 0
+                allPagesChanged: modifiedIsEmptyRevision
                     && originalDocument.data.byteLength > 0,
             }
             : { type: 'diff.setEnabled', enabled: false, sessionId };
@@ -390,7 +397,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
             || !session.highlightsEnabled) {
             return false;
         }
-        this.notify(panel, {
+        this.notify(session.navigationPanel ?? panel, {
             type: 'diff.navigate',
             sessionId,
             direction,
@@ -439,6 +446,16 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         });
     }
 
+    copyAsParagraph(): void {
+        const active = this.activePanel;
+        const panel = active && (this.diffSessionsByPanel.get(active)?.navigationPanel ?? active);
+        const state = panel && this.panelStates.get(panel);
+        if (panel?.visible && state?.postedDocumentLoadId) {
+            state.paragraphCopyRequest = ++this.lastParagraphCopyRequest;
+            this.notify(panel, { type: 'selection.copyParagraph', requestId: state.paragraphCopyRequest });
+        }
+    }
+
     async reloadActive(): Promise<void> {
         const panel = this.activePanel;
         const document = panel && this.panelStates.get(panel)?.document;
@@ -479,8 +496,10 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                 assertPdfDiffPairSize(originalData.byteLength, modifiedData.byteLength);
                 originalDocument.data = originalData;
                 originalDocument.size = originalData.byteLength;
+                originalDocument.source = originalSource;
                 modifiedDocument.data = modifiedData;
                 modifiedDocument.size = modifiedData.byteLength;
+                modifiedDocument.source = modifiedSource;
                 this.beginDiffSession(session);
                 await Promise.all([
                     this.postDocument(originalPanel, originalDocument, true, loadId),
@@ -495,16 +514,13 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                 return;
             }
 
-            let source: PdfDataSource | undefined;
-            if (this.isRemoteFile(document.uri)) {
-                source = await preparePdfData(document.uri, cancellation.token);
-                if (!this.isCurrentDocumentLoad(reloadPanels, loadId)) {
-                    return;
-                }
-                if (source.size >= minimumRemoteRangeSize) {
-                    await this.postDocument(panel, document, true, loadId, source.size);
-                    return;
-                }
+            const source = await preparePdfData(document.uri, cancellation.token);
+            if (!this.isCurrentDocumentLoad(reloadPanels, loadId)) {
+                return;
+            }
+            if (source.size >= minimumRemoteRangeSize && this.isRemoteFile(document.uri)) {
+                await this.postDocument(panel, document, true, loadId, source.size);
+                return;
             }
             const data = await readPdfData(document.uri, cancellation.token, source);
             if (!this.isCurrentDocumentLoad(reloadPanels, loadId)) {
@@ -513,6 +529,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
             document.pendingData = undefined;
             document.data = data;
             document.size = data.byteLength;
+            document.source = source;
             await this.postDocument(panel, document, true, loadId);
         } catch (error) {
             if (!this.isCurrentDocumentLoad(reloadPanels, loadId)) {
@@ -561,12 +578,26 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         }
     }
 
-    refreshMouseNavigationConfiguration(): void {
-        const mouseButtonsEnabled = this.isMouseNavigationEnabled();
-        const mouseButtonMapping = this.getMouseButtonMapping();
+    refreshCopyConfiguration(): void {
+        const copyMode = this.getCopyMode();
         for (const panel of this.panelStates.keys()) {
-            this.notify(panel, { type: 'navigation.configure', mouseButtonsEnabled, mouseButtonMapping });
+            this.notify(panel, { type: 'selection.configure', copyMode });
         }
+    }
+
+    refreshNavigationConfiguration(): void {
+        for (const panel of this.panelStates.keys()) {
+            this.sendNavigationConfiguration(panel);
+        }
+    }
+
+    private sendNavigationConfiguration(panel: vscode.WebviewPanel): void {
+        this.notify(panel, {
+            type: 'navigation.configure',
+            defaultAltShortcuts: this.defaultAltShortcutsEnabled(),
+            mouseButtonsEnabled: this.isMouseNavigationEnabled(),
+            mouseButtonMapping: this.getMouseButtonMapping(),
+        });
     }
 
     refreshSidebarConfiguration(): void {
@@ -597,6 +628,8 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
             if (message.type === 'webview.ready') {
                 state.ready = true;
                 state.pendingSyncTexContextMenu = undefined;
+                this.sendNavigationConfiguration(panel);
+                this.notify(panel, { type: 'selection.configure', copyMode: this.getCopyMode() });
                 this.notify(panel, { type: 'synctex.configure', mode: this.getSyncTexMode(document.uri) });
                 this.postPendingSyncTexForward(panel);
             } else if (this.diffSessionsByPanel.has(panel)) {
@@ -618,6 +651,15 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                     }
                 },
             );
+        } else if (message.type === 'selection.paragraph') {
+            if (state.paragraphCopyRequest === message.requestId && this.lastParagraphCopyRequest === message.requestId) {
+                state.paragraphCopyRequest = undefined;
+                if (message.text) {
+                    void vscode.env.clipboard.writeText(message.text).then(undefined, () => {
+                        void vscode.window.showErrorMessage('Could not copy the selected PDF text to the clipboard.');
+                    });
+                }
+            }
         } else if (message.type === 'document.rangeRequest') {
             void this.replyToRange(panel, state, message);
         } else if (message.type === 'document.rangeClose') {
@@ -659,6 +701,19 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                         ? { context: message.context, offset: message.offset }
                         : {}),
                 } satisfies SyncTexInverseEvent);
+            }
+        } else if (message.type === 'diff.requestAlignment') {
+            const session = this.diffSessionsByPanel.get(panel);
+            if (session?.modifiedPanel === panel && session.originalDocument.data
+                && state.ready && state.postedDocumentLoadId === message.loadId && state.latestDocumentLoadId === message.loadId
+                && state.alignmentLoadId !== message.loadId) {
+                state.alignmentLoadId = message.loadId;
+                this.notify(panel, { type: 'diff.alignmentSource', loadId: message.loadId, data: toArrayBuffer(session.originalDocument.data) });
+            }
+        } else if (message.type === 'diff.focus') {
+            const session = this.diffSessionsByPanel.get(panel);
+            if (session && panel.visible && state.postedDocumentLoadId === message.loadId) {
+                session.navigationPanel = panel;
             }
         } else if (message.type === 'diff.failed') {
             const session = this.diffSessionsByPanel.get(panel);
@@ -703,6 +758,16 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                 direction: message.direction,
                 startPage: message.startPage,
             });
+        } else if (message.type === 'diff.scanStatus') {
+            const session = this.currentDiffSession(panel, message.sessionId);
+            if (session?.modifiedPanel === panel) {
+                this.notify(session.originalPanel, {
+                    type: message.type,
+                    sessionId: message.sessionId,
+                    requestId: message.requestId,
+                    status: message.status,
+                });
+            }
         } else if (message.type === 'diff.navigationResult') {
             const session = this.currentDiffSession(panel, message.sessionId);
             if (!session || session.modifiedPanel !== panel) {
@@ -769,16 +834,17 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         let file: PdfRangeFile | undefined;
         try {
             const fingerprint = document.uri.toString();
+            const { filename } = document;
             let message: Extract<ExtensionToWebviewMessage, { type: 'document.load' | 'document.loadRange' }>;
             if (size >= minimumRemoteRangeSize && this.isRemoteFile(document.uri) && !this.diffSessionsByPanel.has(panel)) {
                 file = await openPdfRangeFile(document.uri);
                 const data = await file.read(0, Math.min(file.size, PDF_RANGE_CHUNK_BYTES));
                 message = { type: 'document.loadRange', loadId, size: file.size, data, fingerprint, preserveView,
-                    filename: basename(document.uri.fsPath) };
+                    filename };
             } else {
                 const data = await this.bufferDocument(document);
                 message = { type: 'document.load', loadId, data: toArrayBuffer(data),
-                    isEmptyRevision: data.byteLength === 0, fingerprint, preserveView };
+                    isEmptyRevision: document.source?.isMissingRevision === true, fingerprint, preserveView, filename };
             }
             const state = this.panelStates.get(panel);
             if (state?.latestDocumentLoadId !== loadId || !panel.visible) {
@@ -791,7 +857,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                     document.data = undefined;
                     document.source = undefined;
                 }
-                // PDF.js may still need the previous load's bytes to save edited form fields.
+                // The webview releases the previous range when its loading task closes.
                 state.ranges.set(loadId, { file, lastRequestId: 0, inFlight: 0 });
                 file = undefined;
             }
@@ -904,6 +970,10 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
     }
 
     private beginDiffSession(session: DiffPairSession): number {
+        const modified = this.panelStates.get(session.modifiedPanel);
+        if (modified) {
+            modified.alignmentLoadId = undefined;
+        }
         const sessionId = this.nextDiffSessionId++;
         session.sessionId = sessionId;
         return sessionId;
@@ -919,6 +989,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
             this.cancelReload(panel);
             state.latestDocumentLoadId = loadId;
             state.postedDocumentLoadId = undefined;
+            state.paragraphCopyRequest = undefined;
             state.pendingSyncTexContextMenu = undefined;
             this.cancelPostedSyncTexForward(panel);
         }
@@ -1028,6 +1099,14 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         return vscode.workspace
             .getConfiguration('academicPdfViewer', documentUri)
             .get<boolean>('linkPreview.enabled', true);
+    }
+
+    private getCopyMode(): CopyMode {
+        return vscode.workspace.getConfiguration('academicPdfViewer').get('copy.mode') === 'original' ? 'original' : 'paragraph';
+    }
+
+    private defaultAltShortcutsEnabled(): boolean {
+        return vscode.workspace.getConfiguration('academicPdfViewer').get<boolean>('navigation.defaultAltShortcuts', true);
     }
 
     private isMouseNavigationEnabled(): boolean {
@@ -1184,11 +1263,12 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
 }
 
 function describeDiffRevision(uri: vscode.Uri, role: 'original' | 'modified'): string {
+    const roleLabel = role === 'original' ? 'Original' : 'Modified';
     if (uri.scheme === 'file') {
-        return role === 'modified' ? 'Working Tree' : 'Original';
+        return role === 'modified' ? 'Working Tree' : roleLabel;
     }
     if (uri.scheme !== 'git') {
-        return role === 'original' ? 'Original' : 'Modified';
+        return roleLabel;
     }
 
     try {
@@ -1202,7 +1282,7 @@ function describeDiffRevision(uri: vscode.Uri, role: 'original' | 'modified'): s
     } catch {
         // Fall back to the semantic role when VS Code changes its Git URI shape.
     }
-    return role === 'original' ? 'Original' : 'Modified';
+    return roleLabel;
 }
 
 function throwIfCancellationRequested(token: vscode.CancellationToken): void {

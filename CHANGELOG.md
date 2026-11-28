@@ -2,6 +2,21 @@
 
 All notable changes to the Academic PDF Viewer extension are documented in this file.
 
+## [1.4.0] - 2026-11-28
+
+### Changed
+
+- Copy selected passages as paragraphs by default, joining wrapped lines and removing recognizable margin line numbers. Set `academicPdfViewer.copy.mode` to `original` to keep the PDF's line breaks.
+- Improve text selection around word boundaries and internal links. Simplify the toolbar to focus on reading, and display existing annotations and filled form values in read-only mode.
+- Start Find at the reading position and use selected text as the query. Restore search, navigation history and sidebar state when returning to a tab, and remember each PDF's zoom.
+- Use the editor theme for reference previews, improve excerpts from numbered and multi-column bibliographies, and reuse preview images with bounded caches.
+- In Beta, align inserted and deleted pages for synchronized scrolling and change navigation, including scans with repeated page headers.
+
+### Fixed
+
+- Release offscreen comparison images and superseded document loads. Defer preview image encoding until after the preview appears.
+- Distinguish a zero-byte PDF from a missing Git revision. Allow reload after the file is written and clear pending comparisons when a document fails to open.
+
 ## [1.3.4] - 2026-11-20
 
 ### Changed

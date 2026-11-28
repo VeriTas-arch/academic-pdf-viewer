@@ -55,7 +55,7 @@ export async function findNextDiffPage<T>(
     lastPage: number,
     direction: "next" | "previous",
     loadRegions: (pageNumber: number) => Promise<T[] | undefined>
-): Promise<DiffPageNavigationTarget<T> | undefined> {
+): Promise<DiffPageNavigationTarget<T> | null | undefined> {
     const step = direction === "next" ? 1 : -1;
     for (let pageNumber = startPage;
         pageNumber >= 1 && pageNumber <= lastPage;
@@ -72,7 +72,7 @@ export async function findNextDiffPage<T>(
             };
         }
     }
-    return undefined;
+    return null;
 }
 
 export interface PixelRegion {

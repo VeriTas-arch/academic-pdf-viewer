@@ -21,6 +21,7 @@
     },
     "include": [
         "src/webview/**/*.ts",
+        "src/webview/**/*.mts",
         "src/shared/extensionMessages.ts",
         "src/shared/protocol.ts"
     ]

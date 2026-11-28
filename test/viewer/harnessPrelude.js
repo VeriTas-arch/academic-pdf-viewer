@@ -8,10 +8,10 @@ window.acquireVsCodeApi = () => ({
         window.dispatchEvent(new CustomEvent("academic-test-message", { detail: message }));
     },
     getState() {
-        return undefined;
+        return JSON.parse(sessionStorage.getItem("academic-test-reader-state") || "null") ?? undefined;
     },
-    setState() {
-        return undefined;
+    setState(state) {
+        sessionStorage.setItem("academic-test-reader-state", JSON.stringify(state));
     }
 });
 window.print = () => {

@@ -16,6 +16,8 @@ async function run() {
     const api = await extension.activate();
     const proposed = extension.packageJSON.enabledApiProposals?.includes('customEditorDiffs') ?? false;
     const commands = await vscode.commands.getCommands(true);
+    assert(commands.includes('academicPdfViewer.copyAsParagraph'));
+    assert.equal(vscode.workspace.getConfiguration('academicPdfViewer').inspect('copy.mode')?.defaultValue, 'paragraph');
     assert.equal(commands.includes('academicPdfViewer.toggleDiffHighlights'), proposed);
 
     const workspace = vscode.workspace.workspaceFolders?.[0]?.uri;

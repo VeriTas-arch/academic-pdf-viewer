@@ -32,7 +32,11 @@ On VS Code 1.134 or later, install the stable extension from the [VS Code Market
 
 Open a PDF. If another editor opens, choose **Reopen Editor With...** → **Academic PDF Viewer** from the tab context menu.
 
-Use the PDF.js toolbar for search, zoom, outline, page navigation, text selection, printing, and download.
+Open PDFs through VS Code. The reader displays existing annotations and filled form values in read-only mode. Use the toolbar for search, zoom, outline, page navigation, and text selection. Choose **More → Print** to print, or **More → Page Width** to fit the paper in a narrow editor.
+
+Select a word or short phrase and press **Ctrl+F** (**Cmd+F** on macOS) to find it in the paper. In a narrow editor, expand **Find options** to change matching options. Switching tabs preserves the search, current match, sidebar and navigation history. The reader also remembers each file's zoom, including **Page Width**, when you reopen it.
+
+Copying a passage with **Ctrl+C** (**Cmd+C** on macOS) joins wrapped lines and removes recognizable margin line numbers by default. To preserve the original line breaks, set `academicPdfViewer.copy.mode` to `original`. You can also use **PDF: Copy as Paragraph** from the selection's context menu or assign it a separate keyboard shortcut.
 
 ## Preview internal references
 
@@ -48,7 +52,7 @@ Inspect embedded citation, figure, equation, and section links without leaving y
   <sub>Preview a linked destination while keeping the current page in view.</sub>
 </p>
 
-1. Hold <kbd>Ctrl</kbd> while hovering over a linked reference.
+1. Hold <kbd>Ctrl</kbd> while hovering over a linked reference, or focus the link with <kbd>Tab</kbd> and hold <kbd>Ctrl</kbd>.
 2. Read the destination preview; move into the popup to scroll it while holding Control.
 3. Release Control to close it, or click the original link to navigate normally.
 
@@ -67,7 +71,7 @@ Git PDF comparison is available in the Beta build and requires VS Code's `custom
 
 3. Open a changed or staged PDF from Source Control for side-by-side comparison. Badges distinguish `HEAD`, `Index`, and `Working Tree` when available.
 
-Stable and Beta share the extension ID and version. To switch builds from the command line, use `code --install-extension <path-to-vsix> --force` and restart VS Code. To enable the proposal on every launch, use **Preferences: Configure Runtime Arguments** and add `"enable-proposed-api": ["ovolab-veritas.academic-pdf-viewer"]` to `argv.json`, preserving any existing fields and extension IDs. The Beta is tested on VS Code 1.134.0. Proposed APIs may change in later versions.
+Stable and Beta share the extension ID and version. To switch builds from the command line, use `code --install-extension <path-to-vsix> --force` and restart VS Code. To enable the proposal on every launch, use **Preferences: Configure Runtime Arguments** and add `"enable-proposed-api": ["ovolab-veritas.academic-pdf-viewer"]` to `argv.json`, preserving any existing fields and extension IDs. The Beta has been tested on VS Code 1.134.0 and 1.148.0. Proposed APIs may change in later versions.
 
 <p align="center">
   <img
@@ -101,7 +105,7 @@ Pages are compared on demand, so navigating across many uncached or complex page
 
 Under **Academic PDF Viewer › Navigation**, enable Alt shortcuts and mouse side buttons independently, or change the mouse mapping from **Standard** to **Swapped**. `PDF: Navigate Back` and `PDF: Navigate Forward` remain available for custom bindings when the default Alt shortcuts are disabled.
 
-**Navigation: Default Sidebar** selects Pages (default), Outline, Attachments, or Layers when the sidebar opens; it does not open the sidebar automatically. Unavailable views fall back to Pages, and `PDF: Reload` preserves the current view and open or closed state.
+**Navigation: Default Sidebar** selects Pages (default), Outline, Attachments, or Layers the first time you open the sidebar. Unavailable views fall back to Pages. A narrow sidebar closes after you choose a thumbnail or outline destination.
 
 </details>
 
@@ -113,6 +117,7 @@ Find all options under **Academic PDF Viewer** in VS Code Settings. The names be
 
 | Setting | Default | Description |
 | --- | --- | --- |
+| `copy.mode` | `paragraph` | Join wrapped lines when copying a passage. Choose `original` to keep the PDF text as selected. Changes take effect in open PDFs. |
 | `linkPreview.enabled` | `true` | Enables Control-hover previews. `PDF: Toggle Link Preview` changes this for the current window. |
 | `linkPreview.resolutionScale` | `0` | Automatic screen-density adaptation, with at least 2 image pixels per CSS pixel. `1`–`4` select fixed density without changing popup size. |
 | `tex.synctex` | `doubleclick` | Inverse SyncTeX trigger: `off`, `doubleclick`, or `rightclick`. |

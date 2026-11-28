@@ -1,18 +1,92 @@
+import { findMarginNumbers } from "./marginNumbers.mjs";
+const entryLabel = /^(?:\[(\d{1,4})\]|(\d{1,4})([.)])(?=\s|$))/u;
+export function extractPreviewText(rows, y, options, destinationName) {
+    const runs = rows.map(row => ({
+        text: row.text.trim(), row,
+        rect: { top: row.y - row.height, left: row.x, right: row.x + row.width, height: row.height }
+    }));
+    const margins = findMarginNumbers(runs);
+    const body = runs.filter(run => !margins.has(run)).map(run => run.row);
+    const namedCitation = /^(?:cite|bib)[.:_-]/i.test(destinationName ?? "");
+    // Named figures, equations and sections can legitimately start with a number.
+    const namedContext = /^(?:fig(?:ure)?|tab(?:le)?|eq(?:uation)?|(?:sub)*section|chapter|appendix|page)(?:[.:*_-]|$)/i.test(destinationName ?? "");
+    if (y !== null && typeof options.targetX === "number" && !namedContext) {
+        const text = numberedEntry(body, y, options.targetX, options.textRadiusPx, namedCitation);
+        if (text) {
+            return text;
+        }
+    }
+    return collectNearbyLinesFromRows(body, y, options).slice(0, 4).join(" ");
+}
+function numberedEntry(rows, y, x, radius, namedCitation) {
+    const nearby = rows.filter(row => row.y >= y - 2 && row.y <= y + radius);
+    const [left, right] = columnBounds(nearby, x);
+    const lines = groupLines(rows.filter(row => row.x >= left && row.x + row.width <= right));
+    const index = lines.findIndex(line => line.y >= y - 2);
+    const first = lines[index];
+    if (!first || first.y - y > first.height * 1.8 || Math.abs(first.x - x) > first.height * 3) {
+        return "";
+    }
+    const label = entryLabel.exec(first.text);
+    if (!label) {
+        return "";
+    }
+    const number = Number(label[1] ?? label[2]);
+    const alignedNumber = (line) => {
+        const other = entryLabel.exec(line.text);
+        return other && other[3] === label[3] && Math.abs(line.x - first.x) <= first.height * 1.5
+            ? Number(other[1] ?? other[2]) : null;
+    };
+    const result = [first.text];
+    let next = null;
+    for (let i = index + 1; i < lines.length; i++) {
+        const line = lines[i];
+        next = alignedNumber(line);
+        if (next !== null || line.y - lines[i - 1].y > first.height * 1.8
+            || line.height > first.height * 1.3 || line.x < first.x - first.height) {
+            break;
+        }
+        result.push(line.text);
+    }
+    if (!namedCitation) {
+        const before = lines.slice(0, index);
+        const hasCitationContext = result.some(text => /\b(?:(?:18|19|20)\d{2}[a-z]?\b|doi\b|arxiv\b|10\.\d{4,9}\/)/i.test(text))
+            || before.some(line => /^(?:references|bibliography|literature cited|参考文献|參考文獻)$/i.test(line.text));
+        const previous = before.reverse().map(alignedNumber).find(value => value !== null);
+        if (!hasCitationContext || (next !== number + 1 && previous !== number - 1)) {
+            return "";
+        }
+    }
+    return result.join("\n")
+        .replace(/\u00ad\n/gu, "")
+        .replace(/(\p{L}[-\u2010])\n(?=\p{L})/gu, "$1")
+        .replace(/\n/gu, " ");
+}
 export function collectNearbyLinesFromRows(rows, targetY, options) {
     const nearbyRows = targetY === null
         ? []
         : rows.filter(row => Math.abs(row.y - targetY) <= options.textRadiusPx);
     const isFallback = targetY !== null && nearbyRows.length === 0;
-    const candidateRows = isFallback || targetY === null ? rows : nearbyRows;
+    let candidateRows = isFallback || targetY === null ? rows : nearbyRows;
+    if (typeof options.targetX === "number" && targetY !== null && !isFallback) {
+        // Link destinations usually sit just above the first baseline of the entry.
+        const following = nearbyRows.filter(row => row.y >= targetY - 2);
+        const local = following.length ? following : nearbyRows;
+        const [left, right] = columnBounds(local, options.targetX);
+        candidateRows = local.filter(row => row.x >= left && row.x + (row.width ?? 0) <= right);
+    }
     if (candidateRows.length === 0) {
         return [];
     }
     const sortedCandidateRows = [...candidateRows];
     sortedCandidateRows.sort((a, b) => Math.abs(a.y - (targetY ?? a.y)) - Math.abs(b.y - (targetY ?? b.y)) || a.y - b.y || a.x - b.x);
     const selectedRows = sortedCandidateRows.slice(0, options.maxCandidateRows ?? 40);
-    selectedRows.sort((a, b) => a.y - b.y || a.x - b.x);
+    const renderedLines = groupLines(selectedRows).map(line => line.text);
+    return isFallback ? renderedLines.slice(0, options.maxReturnedLines ?? 4) : renderedLines;
+}
+function groupLines(rows) {
     const lines = [];
-    for (const row of selectedRows) {
+    for (const row of [...rows].sort((a, b) => a.y - b.y || a.x - b.x)) {
         const last = lines[lines.length - 1];
         if (!last || Math.abs(last.y - row.y) > 4) {
             lines.push({ y: row.y, parts: [row] });
@@ -21,12 +95,41 @@ export function collectNearbyLinesFromRows(rows, targetY, options) {
             last.parts.push(row);
         }
     }
-    const renderedLines = lines.map(line => line.parts
-        .sort((a, b) => a.x - b.x)
-        .map(part => part.text)
-        .join(" ")
-        .replace(/\s+/g, " ")
-        .trim())
-        .filter(Boolean);
-    return isFallback ? renderedLines.slice(0, options.maxReturnedLines ?? 4) : renderedLines;
+    return lines.map(({ y, parts }) => {
+        parts.sort((a, b) => a.x - b.x);
+        let text = parts[0].text;
+        let height = parts[0].height ?? 0;
+        for (let i = 1; i < parts.length; i++) {
+            const prev = parts[i - 1];
+            const gap = parts[i].x - prev.x - (prev.width ?? 0);
+            text += (prev.height && gap <= prev.height * 0.12 ? "" : " ") + parts[i].text;
+            height = Math.max(height, parts[i].height ?? 0);
+        }
+        return { x: parts[0].x, y, height, text: text.replace(/\s+/gu, " ").trim() };
+    }).filter(line => line.text);
+}
+function columnBounds(rows, x) {
+    if (rows.some(row => !row.width)) {
+        return [-Infinity, Infinity];
+    }
+    // A gutter must stay clear across the nearby lines. A short final line or
+    // a hanging indent alone should not split an otherwise continuous column.
+    const byX = [...rows].sort((a, b) => a.x - b.x);
+    let left = -Infinity;
+    let right = -Infinity;
+    for (let i = 0; i < byX.length; i++) {
+        const row = byX[i];
+        const previous = byX[i - 1];
+        const labelGap = previous && /^(?:\[\d+\]|\d+[.)])$/.test(previous.text.trim())
+            ? (previous.height ?? 0) * 2.5 : 0;
+        if (i && row.x - right >= Math.max(12, labelGap)) {
+            const middle = (right + row.x) / 2;
+            if (x < middle) {
+                return [left, middle];
+            }
+            left = middle;
+        }
+        right = Math.max(right, row.x + row.width);
+    }
+    return [left, Infinity];
 }

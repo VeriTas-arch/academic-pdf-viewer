@@ -17,7 +17,7 @@
 
 .academic-citation-link:hover,
 .academic-citation-link.is-pointer-over,
-.academic-citation-link:focus-visible {
+.linkAnnotation[data-internal-link] a:focus-visible {
     background: color-mix(in srgb, var(--vscode-editorLink-activeForeground, #3794ff) 24%, transparent);
     outline: 1px solid color-mix(in srgb, var(--vscode-editorLink-activeForeground, #3794ff) 55%, transparent);
 }
@@ -29,11 +29,13 @@
     width: min(760px, calc(100vw - 16px));
     max-height: min(820px, calc(100vh - 16px));
     overflow: auto;
-    border: 1px solid var(--vscode-editorWidget-border, rgba(127, 127, 127, 0.35));
+    --preview-background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background, Canvas));
+    --preview-border: var(--vscode-contrastBorder, var(--vscode-editorHoverWidget-border, var(--vscode-widget-border, GrayText)));
+    border: 1px solid var(--preview-border);
     border-radius: 6px;
-    background: var(--vscode-editorWidget-background, var(--vscode-editor-background, #1f1f1f));
-    color: var(--vscode-editorWidget-foreground, var(--vscode-editor-foreground, #cccccc));
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+    background: var(--preview-background);
+    color: var(--vscode-editorHoverWidget-foreground, var(--vscode-editor-foreground, CanvasText));
+    box-shadow: 0 4px 14px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.28));
     font-family: var(--vscode-font-family, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
     font-size: 12px;
     line-height: 1.45;
@@ -47,21 +49,25 @@
 }
 
 .academic-citation-popup__meta {
-    padding: 7px 9px;
-    border-bottom: 1px solid var(--vscode-editorWidget-border, rgba(127, 127, 127, 0.35));
-    color: var(--vscode-descriptionForeground, currentColor);
-    font-size: 11px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--preview-border);
+    background: var(--preview-background);
+    color: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
 }
 
 .academic-citation-popup__loading,
 .academic-citation-popup__text {
-    padding: 8px 9px 10px;
+    padding: 8px 10px;
+    background: var(--preview-background);
 }
 
 .academic-citation-popup__preview {
     max-height: min(440px, calc(100vh - 170px));
     overflow: auto;
-    border-bottom: 1px solid var(--vscode-editorWidget-border, rgba(127, 127, 127, 0.35));
+    border-bottom: 1px solid var(--preview-border);
     background: #ffffff;
 }
 
@@ -71,4 +77,16 @@
     height: auto;
     -webkit-user-drag: none;
     user-select: none;
+}
+
+.academic-citation-popup__target {
+    position: absolute;
+    width: 20px;
+    height: 20px;
+    box-sizing: border-box;
+    border: 2px solid var(--vscode-focusBorder, #007acc);
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--vscode-focusBorder, #007acc) 24%, transparent);
+    box-shadow: 0 0 0 1px white;
+    pointer-events: none;
 }

@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { collectNearbyLinesFromRows } from "../assets/academic/citationPreviewLines.mjs";
+import { collectNearbyLinesFromRows, extractPreviewText } from "../assets/academic/citationPreviewLines.mjs";
+
+test("same-height destinations select their own column and skip the running header", () => {
+    const rows = [
+        { text: "Header", x: 20, y: 35, width: 340 },
+        { text: "Left entry", x: 30, y: 60, width: 140 },
+        { text: "Right entry", x: 190, y: 61, width: 150 },
+        { text: "Left continuation", x: 40, y: 72, width: 130 },
+        { text: "Right continuation", x: 200, y: 73, width: 140 }
+    ];
+    const textAt = targetX => collectNearbyLinesFromRows(rows, 54, { textRadiusPx: 90, targetX });
+    assert.deepEqual(textAt(25), ["Left entry", "Left continuation"]);
+    assert.deepEqual(textAt(185), ["Right entry", "Right continuation"]);
+});
 
 test("collectNearbyLinesFromRows keeps fallback behavior at 40-row cap and 4-line return", () => {
     const rows = Array.from({ length: 80 }, (_, index) => ({
@@ -30,4 +43,59 @@ test("collectNearbyLinesFromRows does not truncate to first 4 lines when near ta
     assert.equal(lines.length, 2);
     assert.equal(lines[0], "line1-1 line1-2 line1-3 line1-4 line1-5 line1-6");
     assert.equal(lines[1], "line2-1 line2-2 line2-3 line2-4 line2-5 line2-6");
+});
+
+const run = (text, x, y, width, height = 10) => ({ text, x, y, width, height });
+const preview = (runs, y, x, name) => extractPreviewText(runs, y, { textRadiusPx: 90, targetX: x }, name);
+
+test("a numbered bibliography excerpt excludes manuscript line numbers and the next reference", () => {
+    // Baselines, margin and font changes follow reference [9] on the sample manuscript's page 10.
+    const runs = [
+        run("[9] Authors. From numerosity to ordinal rank: a gain-field", 113, 393.5, 391),
+        run("model of serial order representation.", 129.6, 404.4, 166),
+        run("Journal of Neuroscience", 299, 404.4, 97.5), run(", 27", 396.5, 404.4, 15),
+        run("(32):8636–8642, 2007.", 129.3, 415.3, 91.6),
+        run("[10] Next authors.", 108, 434.3, 200),
+        ...[393.5, 404.4, 415.3, 434.3].map((y, i) => run(String(378 + i), 88.1, y, 10, 6))
+    ];
+    const expected = "[9] Authors. From numerosity to ordinal rank: a gain-field model of serial order representation. Journal of Neuroscience, 27 (32):8636–8642, 2007.";
+    assert.equal(preview(runs, 382.55, 112.98, "cite.botvinick2007numerosity"), expected);
+    assert.equal(preview(runs, 382.55, 112.98), expected);
+});
+
+test("multi-column bibliography keeps a long entry, detached label, DOI and body numbers", () => {
+    const runs = [
+        run("9.", 18, 32, 9), run("A long title", 41, 32, 120),
+        ...["part two", "part three", "part four", "part five", "2024. doi:10.1/example"].map(
+            (text, i) => run(text, 41, 44 + 12 * i, 110)),
+        run("10. Next author", 14, 112, 150),
+        ...Array.from({ length: 7 }, (_, i) => run(i ? "Right column" : "21. Other author", 190, 32 + i * 12, 145))
+    ];
+    assert.equal(preview(runs, 25, 18), "9. A long title part two part three part four part five 2024. doi:10.1/example");
+    assert.equal(preview(runs, 25, 190, "bib.other").includes("part two"), false);
+});
+
+test("figures, equations and uncertain labels retain the four-line context", () => {
+    const runs = ["[2] Panel A", "Samples", "[3] Panel B", "Results", "Other"].map(
+        (text, i) => run(text, 45, 30 + 12 * i, 170));
+    for (const name of ["figure.1", "equation.2", "section*.1"]) {
+        assert.equal(preview(runs, 22, 45, name), "[2] Panel A Samples [3] Panel B Results");
+    }
+    assert.equal(preview(runs, 22, 45), "[2] Panel A Samples [3] Panel B Results");
+    runs[2].text = "Results";
+    assert.equal(preview(runs, 22, 45), "[2] Panel A Samples Results Results");
+    assert.equal(preview([], 22, 45), "");
+});
+
+test("a last reference excludes a footer and right-hand line numbers, retaining an isolated year", () => {
+    const runs = [run("18) Previous entry", 30, 32, 160), run("19) Last entry", 30, 51, 160),
+        run("2024", 45, 63, 26), run("Final line.", 45, 75, 50),
+        ...[51, 63, 75].map((y, i) => run(String(90 + i), 240, y, 7, 6)), run("15", 120, 115, 9)];
+    assert.equal(preview(runs, 44, 30), "19) Last entry 2024 Final line.");
+});
+
+test("wrapped names keep a printed hyphen and discretionary hyphens disappear", () => {
+    const runs = ["[3] Xiao-", "Jing Wang. Repre\u00ad", "sentations, 2024."].map(
+        (text, i) => run(text, 40, 30 + 12 * i, 160));
+    assert.equal(preview(runs, 22, 40, "cite.yang"), "[3] Xiao-Jing Wang. Representations, 2024.");
 });

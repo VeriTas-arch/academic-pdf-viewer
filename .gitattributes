@@ -2,3 +2,5 @@
 assets/pdfviewer/lib/** -whitespace
 # This stylesheet is maintained by the extension.
 assets/pdfviewer/lib/pdf.css !whitespace
+# The updater applies this patch to the official LF-formatted archive.
+scripts/pdfjs-reader.patch text eol=lf

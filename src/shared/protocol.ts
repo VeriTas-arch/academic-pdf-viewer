@@ -2,7 +2,16 @@ export const PDF_RANGE_CHUNK_BYTES = 64 * 1024;
 export const PDF_RANGE_FRAME_BYTES = 512 * 1024;
 export const PDF_RANGE_CONCURRENCY = 4;
 
+type DiffScanStatus = {
+    type: 'diff.scanStatus';
+    sessionId: number;
+    requestId: number;
+    status: 'noPrevious' | 'noNext' | 'idle';
+};
+
 export type ExtensionToWebviewMessage =
+    | { type: 'selection.copyParagraph'; requestId: number }
+    | { type: 'selection.configure'; copyMode: CopyMode }
     | { type: 'navigation.back' }
     | { type: 'navigation.forward' }
     | {
@@ -16,9 +25,9 @@ export type ExtensionToWebviewMessage =
     }
     | { type: 'synctex.forwardCancel'; requestId: string; loadId: number }
     | { type: 'synctex.configure'; mode: SyncTexMode }
-    | { type: 'navigation.configure'; mouseButtonsEnabled: boolean; mouseButtonMapping: MouseButtonMapping }
+    | { type: 'navigation.configure'; defaultAltShortcuts: boolean; mouseButtonsEnabled: boolean; mouseButtonMapping: MouseButtonMapping }
     | { type: 'sidebar.configure'; defaultSidebar: SidebarView }
-    | { type: 'document.load'; loadId: number; data: ArrayBuffer; isEmptyRevision: boolean; fingerprint: string; preserveView: boolean }
+    | { type: 'document.load'; loadId: number; data: ArrayBuffer; isEmptyRevision: boolean; fingerprint: string; preserveView: boolean; filename: string }
     | { type: 'document.loadRange'; loadId: number; size: number; data: ArrayBuffer; fingerprint: string; preserveView: boolean; filename: string }
     | { type: 'document.rangeData'; loadId: number; requestId: number; data: ArrayBuffer }
     | { type: 'document.rangeError'; loadId: number }
@@ -38,7 +47,9 @@ export type ExtensionToWebviewMessage =
     | { type: 'diff.applyPage'; sessionId: number; pageNumber: number; changes: PdfDiffChange[] }
     | { type: 'diff.setRemovedPageRange'; sessionId: number; fromPage: number; toPage: number }
     | { type: 'diff.applyScroll'; loadId: number; pageNumber: number; pageRatio: number; documentRatio: number }
+    | { type: 'diff.alignmentSource'; loadId: number; data: ArrayBuffer }
     | { type: 'diff.navigate'; sessionId: number; direction: DiffNavigationDirection }
+    | DiffScanStatus
     | {
         type: 'diff.scanForChange';
         sessionId: number;
@@ -100,6 +111,7 @@ export function normalizeLinkPreviewResolutionScale(value: unknown): number {
     );
 }
 
+export type CopyMode = 'original' | 'paragraph';
 export type NavigationDirection = 'back' | 'forward';
 export type MouseButtonMapping = 'standard' | 'swapped';
 export type SidebarView = 'pages' | 'outline' | 'attachments' | 'layers';
@@ -134,6 +146,7 @@ export interface SyncTexInverseEvent {
 }
 
 export type WebviewToExtensionMessage =
+    | { type: 'selection.paragraph'; requestId: number; text: string }
     | { type: 'navigation.request'; direction: NavigationDirection }
     | { type: 'navigation.keyUp'; direction: NavigationDirection }
     | Omit<SyncTexInverseEvent, 'pdfUri'>
@@ -153,6 +166,9 @@ export type WebviewToExtensionMessage =
     | { type: 'document.rangeClose'; loadId: number }
     | { type: 'diff.pageResult'; sessionId: number; pageNumber: number; originalChanges: PdfDiffChange[] }
     | { type: 'diff.failed'; sessionId: number }
+    | DiffScanStatus
+    | { type: 'diff.focus'; loadId: number }
+    | { type: 'diff.requestAlignment'; loadId: number }
     | { type: 'diff.removedPageRange'; sessionId: number; fromPage: number; toPage: number }
     | {
         type: 'diff.navigationRequest';
@@ -181,6 +197,8 @@ export function isWebviewToExtensionMessage(value: unknown): value is WebviewToE
     }
 
     switch (value.type) {
+        case 'selection.paragraph':
+            return isPositiveInteger(value.requestId) && typeof value.text === 'string';
         case 'navigation.request':
         case 'navigation.keyUp':
             return value.direction === 'back' || value.direction === 'forward';
@@ -202,6 +220,8 @@ export function isWebviewToExtensionMessage(value: unknown): value is WebviewToE
         case 'webview.ready':
         case 'webview.documentReady':
             return true;
+        case 'diff.focus':
+        case 'diff.requestAlignment':
         case 'document.rangeClose':
             return isPositiveInteger(value.loadId);
         case 'document.rangeRequest':
@@ -214,6 +234,9 @@ export function isWebviewToExtensionMessage(value: unknown): value is WebviewToE
                 && isPdfDiffChanges(value.originalChanges);
         case 'diff.failed':
             return isPositiveInteger(value.sessionId);
+        case 'diff.scanStatus':
+            return isPositiveInteger(value.sessionId) && isPositiveInteger(value.requestId)
+                && (value.status === 'noPrevious' || value.status === 'noNext' || value.status === 'idle');
         case 'diff.removedPageRange':
             return isPositiveInteger(value.sessionId)
                 && isPositiveInteger(value.fromPage)

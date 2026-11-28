@@ -9,6 +9,37 @@ const sandbox = { window: {}, ArrayBuffer };
 runInNewContext(readFileSync(join(__dirname, '../assets/academic/extensionMessages.js'), 'utf8'), sandbox);
 const { isMessage: isExtensionToWebviewMessage } = sandbox.window.academicExtensionMessages;
 
+test('copy settings accept only the two supported modes', () => {
+    const accepts = copyMode => isExtensionToWebviewMessage({ type: 'selection.configure', copyMode });
+    assert(accepts('original'));
+    assert(accepts('paragraph'));
+    assert(!accepts(true));
+    assert(!accepts('unknown'));
+});
+
+test('navigation preferences and buffered document names are validated', () => {
+    const prefs = { type: 'navigation.configure', mouseButtonsEnabled: true, mouseButtonMapping: 'standard' };
+    assert(isExtensionToWebviewMessage({ ...prefs, defaultAltShortcuts: false }));
+    assert(!isExtensionToWebviewMessage({ ...prefs, defaultAltShortcuts: 'false' }));
+    const load = { type: 'document.load', loadId: 1, data: new Uint8Array([1]).buffer,
+        isEmptyRevision: false, fingerprint: 'doc', preserveView: false };
+    assert(isExtensionToWebviewMessage({ ...load, filename: '论文.pdf' }));
+    const empty = { ...load, filename: 'empty.pdf', data: new ArrayBuffer(0) };
+    assert(isExtensionToWebviewMessage(empty));
+    assert(isExtensionToWebviewMessage({ ...empty, isEmptyRevision: true }));
+    assert(!isExtensionToWebviewMessage({ ...load, filename: 'present.pdf', isEmptyRevision: true }));
+    assert(!isExtensionToWebviewMessage({ ...load, filename: '' }));
+});
+
+test('diff navigation feedback requires a known result and a current request identity', () => {
+    const status = { type: 'diff.scanStatus', sessionId: 1, requestId: 2, status: 'noNext' };
+    for (const check of [isWebviewToExtensionMessage, isExtensionToWebviewMessage]) {
+        for (const name of ['idle', 'noPrevious', 'noNext']) assert(check({ ...status, status: name }));
+        assert(!check({ ...status, requestId: 0 }));
+        assert(!check({ ...status, status: 'unknown' }));
+    }
+});
+
 test('PDF ranges require a valid load, bounds, and binary response', () => {
     const request = { type: 'document.rangeRequest', loadId: 1, requestId: 1, begin: 0, length: PDF_RANGE_FRAME_BYTES };
     assert(isWebviewToExtensionMessage(request));

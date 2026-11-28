@@ -104,7 +104,7 @@ test('scans backward without wrapping and preserves cancellation', async () => {
     assert.equal(await findNextDiffPage(5, 4, 'next', async () => {
         called = true;
         return [];
-    }), undefined);
+    }), null);
     assert.equal(called, false);
 });
 

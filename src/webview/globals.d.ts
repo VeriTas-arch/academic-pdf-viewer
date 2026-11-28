@@ -1,5 +1,5 @@
 interface PdfJsEventBus {
-    on<T>(name: string, listener: (event: T) => void): void;
+    on<T>(name: string, listener: (event: T) => void, options?: { signal: AbortSignal }): void;
     off<T>(name: string, listener: (event: T) => void): void;
 }
 
@@ -15,6 +15,7 @@ interface PdfJsViewport {
 }
 
 interface PdfJsTextItem {
+    dir?: string;
     fontName?: string;
     str?: string;
     transform?: number[];
@@ -22,6 +23,7 @@ interface PdfJsTextItem {
 }
 
 interface PdfJsTextStyle {
+    vertical?: boolean;
     ascent?: number;
     descent?: number;
     fontFamily?: string;
@@ -37,6 +39,7 @@ type PdfJsDestination = string | unknown[];
 interface PdfJsAnnotation {
     id?: string;
     subtype?: string;
+    resetForm?: unknown;
     rect?: number[];
     dest?: PdfJsDestination;
 }
@@ -47,18 +50,21 @@ interface PdfJsRenderTask {
 }
 
 interface PdfJsPage {
+    readonly pageNumber: number;
+    cleanup(): boolean;
+    streamTextContent(options?: { includeMarkedContent?: boolean; disableNormalization?: boolean }): ReadableStream<PdfJsTextContent>;
     getAnnotations(options: { intent: "display" }): Promise<PdfJsAnnotation[]>;
     getTextContent(): Promise<PdfJsTextContent>;
     getViewport(options: { scale: number; offsetX?: number; offsetY?: number }): PdfJsViewport;
     render(options: {
         canvasContext: CanvasRenderingContext2D;
         viewport: PdfJsViewport;
+        annotationMode?: number;
         background?: string;
     }): PdfJsRenderTask;
 }
 
 interface PdfJsDocument {
-    annotationStorage: { resetModified(): void };
     numPages: number;
     cachedPageNumber?(destinationReference: object): number | null;
     getDestination(name: string): Promise<unknown[] | null>;
@@ -67,11 +73,14 @@ interface PdfJsDocument {
 }
 
 interface PdfJsPageView {
+    annotationLayer?: { renderForms: boolean } | null;
+    textLayer?: { div: HTMLElement } | null;
     id: number;
     div: HTMLElement;
     pdfPage?: PdfJsPage;
     renderingState: number;
     viewport: PdfJsViewport;
+    destroy(): void;
     setPdfPage(page: PdfJsPage): void;
 }
 
@@ -83,6 +92,7 @@ interface PdfJsViewer {
     isInPresentationMode: boolean;
     pagesCount: number;
     pagesPromise: Promise<void>;
+    forceRendering(): boolean;
     getPageView(index: number): PdfJsPageView | undefined;
     getCachedPageViews(): ReadonlySet<PdfJsPageView>;
     update(): void;
@@ -111,6 +121,7 @@ interface PdfJsApplication {
     supportsMouseWheelZoomCtrlKey: boolean;
     supportsMouseWheelZoomMetaKey: boolean;
     close(): Promise<void>;
+    downloadOrSave(): Promise<void>;
     load(pdfDocument: PdfJsDocument): unknown;
     open(options: Record<string, unknown>): Promise<unknown>;
 }
@@ -129,6 +140,34 @@ interface PdfJsLocation {
     top: number | null;
 }
 
+interface AcademicNavigationPoint {
+    pageNumber: number;
+    scrollTop: number;
+    scrollLeft: number;
+    scaleValue: string;
+    pdfLeft: number | null;
+    pdfTop: number | null;
+}
+
+interface AcademicFindState {
+    query: string;
+    opened: boolean;
+    highlightAll: boolean;
+    caseSensitive: boolean;
+    entireWord: boolean;
+    matchDiacritics: boolean;
+    pageIdx: number;
+    matchIdx: number;
+}
+
+interface AcademicReaderState {
+    fingerprint: string;
+    back: AcademicNavigationPoint[];
+    forward: AcademicNavigationPoint[];
+    find: AcademicFindState;
+    sidebar?: AcademicSidebarState | null;
+}
+
 interface AcademicSidebarState {
     view: AcademicSidebarView;
     isOpen: boolean;
@@ -140,6 +179,10 @@ interface AcademicPdfJsAdapter {
     scaleLinkBorders(pageView: PdfJsPageView): void;
     getPdfLocation(viewer: PdfJsViewer): PdfJsLocation;
     setDocumentFingerprint(document: PdfJsDocument, fingerprint: string): boolean;
+    coordinateHistoryWrites(application: PdfJsApplication): void;
+    captureFindState(application: PdfJsApplication): AcademicFindState;
+    readonly restoringFindMatch: boolean;
+    restoreFindState(application: PdfJsApplication, state: AcademicFindState): void;
     getSidebarState(): AcademicSidebarState | null;
     setSidebarView(view: AcademicSidebarView): boolean;
     restoreSidebarState(state: AcademicSidebarState): boolean;
@@ -150,6 +193,9 @@ interface AcademicPdfJsAdapter {
 }
 
 interface AcademicViewerConfiguration {
+    language: string;
+    defaultAltShortcuts?: boolean;
+    copyMode?: AcademicCopyMode;
     cMapUrl: string;
     iccUrl: string;
     imageResourcesPath: string;
@@ -174,6 +220,9 @@ interface Window {
 }
 
 declare const pdfjsLib: {
+    AnnotationEditorType: { DISABLE: number };
+    AnnotationMode: { ENABLE: number; ENABLE_FORMS: number };
+    normalizeUnicode(text: string): string;
     PDFDataRangeTransport: new (
         length: number, initialData: Uint8Array, progressiveDone: boolean, filename: string
     ) => PdfRangeTransport;
@@ -185,4 +234,6 @@ declare const pdfjsLib: {
 
 declare function acquireVsCodeApi(): {
     postMessage(message: unknown): void;
+    getState(): AcademicReaderState | undefined;
+    setState(state: AcademicReaderState): void;
 };

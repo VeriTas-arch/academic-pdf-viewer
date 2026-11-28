@@ -13,6 +13,6 @@ const entries = await readdir(assets, { withFileTypes: true }).catch(error => {
 await Promise.all([
     rm(resolve(root, 'out'), { force: true, recursive: true }),
     rm(resolve(root, 'tmp', 'webview-build'), { force: true, recursive: true }),
-    ...entries.filter(entry => entry.isFile() && /\.m?js$/.test(entry.name))
+    ...entries.filter(entry => entry.isFile() && /\.(?:m?js|css)$/.test(entry.name))
         .map(entry => rm(resolve(assets, entry.name), { force: true })),
 ]);

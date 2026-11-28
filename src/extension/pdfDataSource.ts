@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { open, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
 import * as vscode from 'vscode';
 
 import { assertPdfSize, MAX_PDF_BYTES } from './pdfSizeLimits';
@@ -16,7 +16,9 @@ export interface PdfRangeFile {
 }
 
 export interface PdfDataSource {
+    readonly filename: string;
     readonly size: number;
+    readonly isMissingRevision?: true;
     read(token?: vscode.CancellationToken): Thenable<Uint8Array>;
 }
 
@@ -71,7 +73,7 @@ export async function preparePdfData(uri: vscode.Uri, token?: vscode.Cancellatio
     const { size } = await vscode.workspace.fs.stat(uri);
     throwIfCancellationRequested(token);
     assertPdfSize(size);
-    return { size, read: () => vscode.workspace.fs.readFile(uri) };
+    return { filename: basename(uri.fsPath), size, read: () => vscode.workspace.fs.readFile(uri) };
 }
 
 export async function readPdfData(
@@ -107,8 +109,9 @@ async function prepareGitBlob(
 
     const gitPath = repositoryPath.replace(/\\/g, '/');
     const objectName = await resolveGitObjectName(repositoryRoot, gitPath, query.ref, token);
+    const filename = basename(query.path);
     if (!objectName) {
-        return { size: 0, read: async () => new Uint8Array() };
+        return { filename, size: 0, isMissingRevision: true, read: async () => new Uint8Array() };
     }
     const stat = await runGit(['cat-file', '-s', '--', objectName], repositoryRoot, token);
     const objectSize = Number.parseInt(stat.toString('utf8').trim(), 10);
@@ -118,6 +121,7 @@ async function prepareGitBlob(
     assertPdfSize(objectSize);
 
     return {
+        filename,
         size: objectSize,
         read: readToken => runGit(['cat-file', 'blob', '--', objectName], repositoryRoot, readToken),
     };

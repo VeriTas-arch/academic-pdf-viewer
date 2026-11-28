@@ -1,0 +1,1534 @@
+{
+  "os": "win32 10.0.26300",
+  "cpu": "13th Gen Intel(R) Core(TM) i7-1360P",
+  "ramMiB": 32424.8,
+  "node": "v24.19.0",
+  "pdfjs": "6.5.438",
+  "browser": "148.0.7778.280",
+  "executable": "vscode-win32-x64-archive-1.134.0",
+  "runsUtc": {
+    "searchBefore": "2026-11-27T14:53:58.724Z",
+    "searchAfter": "2026-11-27T16:51:41.864Z",
+    "previewsBefore": "2026-11-27T14:50:21.372Z",
+    "previewsAfter": "2026-11-27T15:13:29.525Z"
+  },
+  "inputs": {
+    "paper": {
+      "file": "main-v5.pdf",
+      "bytes": 5156567,
+      "sha256": "ccc905d15e7436a5bbe22ce8cec2dfeeda8ba016d53cef460b99752d6bdf585f",
+      "viewport": [
+        792,
+        786,
+        1
+      ],
+      "pages": 47,
+      "startPage": 40,
+      "search": {
+        "cold": {
+          "query": "model",
+          "matchPage": 40,
+          "matchIdx": 0,
+          "total": 115,
+          "before": {
+            "firstMs": [
+              449,
+              421,
+              1267
+            ],
+            "visibleMs": [
+              458,
+              438,
+              1274
+            ],
+            "allMs": [
+              521,
+              456,
+              1419
+            ],
+            "countUpdates": [
+              29,
+              29,
+              29
+            ]
+          },
+          "after": {
+            "firstMs": [
+              909,
+              121,
+              121
+            ],
+            "visibleMs": [
+              914,
+              137,
+              130
+            ],
+            "allMs": [
+              914,
+              503,
+              462
+            ],
+            "countUpdates": [
+              1,
+              14,
+              13
+            ]
+          }
+        },
+        "edit": {
+          "query": "network",
+          "matchPage": 44,
+          "matchIdx": 0,
+          "total": 40,
+          "before": {
+            "firstMs": [
+              254,
+              262,
+              258
+            ],
+            "visibleMs": [
+              305,
+              310,
+              348
+            ],
+            "allMs": [
+              265,
+              267,
+              267
+            ],
+            "countUpdates": [
+              18,
+              18,
+              18
+            ]
+          },
+          "after": {
+            "firstMs": [
+              952,
+              125,
+              131
+            ],
+            "visibleMs": [
+              1010,
+              202,
+              186
+            ],
+            "allMs": [
+              959,
+              134,
+              136
+            ],
+            "countUpdates": [
+              1,
+              1,
+              1
+            ]
+          }
+        },
+        "next": {
+          "query": "network",
+          "matchPage": 45,
+          "matchIdx": 0,
+          "total": 40,
+          "before": {
+            "firstMs": [
+              0,
+              0,
+              1
+            ],
+            "visibleMs": [
+              15,
+              11,
+              57
+            ],
+            "allMs": [
+              15,
+              11,
+              18
+            ],
+            "countUpdates": [
+              0,
+              0,
+              0
+            ]
+          },
+          "after": {
+            "firstMs": [
+              1,
+              1,
+              0
+            ],
+            "visibleMs": [
+              28,
+              23,
+              29
+            ],
+            "allMs": [
+              28,
+              23,
+              29
+            ],
+            "countUpdates": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "paste": {
+          "query": "model",
+          "matchPage": 45,
+          "matchIdx": 0,
+          "total": 115,
+          "before": {
+            "firstMs": [
+              251,
+              252,
+              254
+            ],
+            "visibleMs": [
+              264,
+              256,
+              261
+            ],
+            "allMs": [
+              264,
+              256,
+              261
+            ],
+            "countUpdates": [
+              29,
+              29,
+              29
+            ]
+          },
+          "after": {
+            "firstMs": [
+              1,
+              1,
+              1
+            ],
+            "visibleMs": [
+              17,
+              12,
+              7
+            ],
+            "allMs": [
+              17,
+              12,
+              7
+            ],
+            "countUpdates": [
+              1,
+              1,
+              1
+            ]
+          }
+        }
+      },
+      "previews": {
+        "targetPages": [
+          10,
+          2,
+          11
+        ],
+        "linksPerCycle": 20,
+        "before": {
+          "jumpMs": [
+            335,
+            441,
+            455,
+            352,
+            213,
+            317,
+            140,
+            320,
+            226,
+            207,
+            301,
+            284,
+            399,
+            286,
+            177
+          ],
+          "displayMs": [
+            [
+              204,
+              44,
+              165,
+              47,
+              48,
+              50,
+              42,
+              48,
+              101,
+              45,
+              42,
+              24,
+              47,
+              46,
+              51,
+              49,
+              48,
+              231,
+              55,
+              50
+            ],
+            [
+              40,
+              39,
+              55,
+              57,
+              19,
+              68,
+              47,
+              51,
+              45,
+              50,
+              50,
+              42,
+              55,
+              50,
+              50,
+              48,
+              57,
+              51,
+              52,
+              43
+            ],
+            [
+              47,
+              46,
+              51,
+              48,
+              38,
+              40,
+              47,
+              51,
+              50,
+              44,
+              51,
+              51,
+              46,
+              21,
+              45,
+              25,
+              47,
+              49,
+              47,
+              55
+            ]
+          ],
+          "samplesAtHovers": [
+            0,
+            20,
+            40,
+            60
+          ],
+          "encodedPreviews": [
+            0,
+            3,
+            3,
+            3
+          ],
+          "livePngUrls": [
+            0,
+            3,
+            3,
+            3
+          ],
+          "livePngMiB": [
+            0,
+            2.4,
+            2.4,
+            2.4
+          ],
+          "gpuProcessPrivateMiB": [
+            251.6,
+            289.6,
+            283.4,
+            280.2
+          ],
+          "unbufferedPageImageMiB": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "afterClose": [
+            {
+              "seconds": 1.5,
+              "gpuProcessPrivateMiB": 279.6,
+              "processTreePrivateMiB": 1467.4
+            },
+            {
+              "seconds": 30,
+              "gpuProcessPrivateMiB": 156.4,
+              "processTreePrivateMiB": 913.1
+            }
+          ]
+        },
+        "after": {
+          "jumpMs": [
+            407,
+            379,
+            615,
+            249,
+            156,
+            542,
+            398,
+            537,
+            360,
+            198,
+            306,
+            314,
+            413,
+            327,
+            166
+          ],
+          "displayMs": [
+            [
+              216,
+              43,
+              177,
+              34,
+              48,
+              46,
+              64,
+              43,
+              167,
+              58,
+              50,
+              46,
+              46,
+              39,
+              41,
+              54,
+              50,
+              247,
+              241,
+              41
+            ],
+            [
+              44,
+              51,
+              55,
+              36,
+              16,
+              60,
+              64,
+              72,
+              39,
+              55,
+              44,
+              34,
+              38,
+              57,
+              63,
+              55,
+              55,
+              28,
+              55,
+              56
+            ],
+            [
+              39,
+              46,
+              51,
+              51,
+              55,
+              48,
+              49,
+              49,
+              41,
+              54,
+              52,
+              53,
+              39,
+              36,
+              29,
+              55,
+              42,
+              54,
+              48,
+              46
+            ]
+          ],
+          "samplesAtHovers": [
+            0,
+            20,
+            40,
+            60
+          ],
+          "encodedPreviews": [
+            0,
+            3,
+            3,
+            3
+          ],
+          "livePngUrls": [
+            0,
+            3,
+            3,
+            3
+          ],
+          "livePngMiB": [
+            0,
+            2.4,
+            2.4,
+            2.4
+          ],
+          "gpuProcessPrivateMiB": [
+            235.3,
+            283.2,
+            255.7,
+            244.7
+          ],
+          "unbufferedPageImageMiB": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "afterClose": [
+            {
+              "seconds": 1.5,
+              "gpuProcessPrivateMiB": 244.6,
+              "processTreePrivateMiB": 1229.9
+            },
+            {
+              "seconds": 30,
+              "gpuProcessPrivateMiB": 142.5,
+              "processTreePrivateMiB": 896.1
+            }
+          ]
+        }
+      }
+    },
+    "text": {
+      "file": "long-text.pdf",
+      "bytes": 717405,
+      "sha256": "ba92900be795794559e9ce974bf7f9db76f6ad49f89354f3af20991373581457",
+      "viewport": [
+        792,
+        786,
+        1
+      ],
+      "pages": 400,
+      "startPage": 340,
+      "search": {
+        "cold": {
+          "query": "Reading study, section 340",
+          "matchPage": 340,
+          "matchIdx": 0,
+          "total": 1,
+          "before": {
+            "firstMs": [
+              1893,
+              1123,
+              1733
+            ],
+            "visibleMs": [
+              1902,
+              1127,
+              1740
+            ],
+            "allMs": [
+              2285,
+              1360,
+              2020
+            ],
+            "countUpdates": [
+              1,
+              1,
+              1
+            ]
+          },
+          "after": {
+            "firstMs": [
+              124,
+              122,
+              121
+            ],
+            "visibleMs": [
+              134,
+              127,
+              133
+            ],
+            "allMs": [
+              833,
+              909,
+              897
+            ],
+            "countUpdates": [
+              1,
+              1,
+              1
+            ]
+          }
+        },
+        "edit": {
+          "query": "population",
+          "matchPage": 340,
+          "matchIdx": 0,
+          "total": 10132,
+          "before": {
+            "firstMs": [
+              273,
+              263,
+              275
+            ],
+            "visibleMs": [
+              282,
+              270,
+              283
+            ],
+            "allMs": [
+              282,
+              270,
+              283
+            ],
+            "countUpdates": [
+              400,
+              400,
+              400
+            ]
+          },
+          "after": {
+            "firstMs": [
+              129,
+              126,
+              126
+            ],
+            "visibleMs": [
+              135,
+              132,
+              131
+            ],
+            "allMs": [
+              135,
+              132,
+              131
+            ],
+            "countUpdates": [
+              1,
+              1,
+              1
+            ]
+          }
+        },
+        "next": {
+          "query": "population",
+          "matchPage": 340,
+          "matchIdx": 1,
+          "total": 10132,
+          "before": {
+            "firstMs": [
+              1,
+              1,
+              1
+            ],
+            "visibleMs": [
+              14,
+              7,
+              9
+            ],
+            "allMs": [
+              14,
+              7,
+              9
+            ],
+            "countUpdates": [
+              0,
+              0,
+              0
+            ]
+          },
+          "after": {
+            "firstMs": [
+              1,
+              1,
+              0
+            ],
+            "visibleMs": [
+              14,
+              15,
+              15
+            ],
+            "allMs": [
+              14,
+              15,
+              15
+            ],
+            "countUpdates": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "paste": {
+          "query": "Reading study, section 340",
+          "matchPage": 340,
+          "matchIdx": 0,
+          "total": 1,
+          "before": {
+            "firstMs": [
+              266,
+              269,
+              259
+            ],
+            "visibleMs": [
+              278,
+              282,
+              268
+            ],
+            "allMs": [
+              278,
+              282,
+              268
+            ],
+            "countUpdates": [
+              1,
+              1,
+              1
+            ]
+          },
+          "after": {
+            "firstMs": [
+              3,
+              13,
+              3
+            ],
+            "visibleMs": [
+              15,
+              19,
+              16
+            ],
+            "allMs": [
+              15,
+              19,
+              16
+            ],
+            "countUpdates": [
+              1,
+              1,
+              1
+            ]
+          }
+        }
+      },
+      "previews": {
+        "targetPages": [
+          2,
+          23,
+          44,
+          65,
+          86,
+          107,
+          128,
+          149,
+          170,
+          191,
+          211,
+          232,
+          253,
+          274,
+          295,
+          316,
+          337,
+          358,
+          379,
+          400
+        ],
+        "linksPerCycle": 20,
+        "before": {
+          "jumpMs": [
+            108,
+            144,
+            82,
+            89,
+            92,
+            148,
+            96,
+            82,
+            134,
+            110,
+            150,
+            95,
+            108,
+            124,
+            118
+          ],
+          "displayMs": [
+            [
+              115,
+              102,
+              102,
+              101,
+              83,
+              100,
+              86,
+              100,
+              98,
+              81,
+              102,
+              102,
+              85,
+              84,
+              109,
+              100,
+              100,
+              99,
+              103,
+              99
+            ],
+            [
+              75,
+              85,
+              84,
+              98,
+              110,
+              95,
+              99,
+              85,
+              83,
+              100,
+              103,
+              103,
+              101,
+              104,
+              101,
+              100,
+              84,
+              100,
+              100,
+              83
+            ],
+            [
+              81,
+              102,
+              86,
+              88,
+              101,
+              100,
+              96,
+              90,
+              99,
+              102,
+              83,
+              87,
+              99,
+              101,
+              101,
+              100,
+              93,
+              93,
+              137,
+              66
+            ]
+          ],
+          "samplesAtHovers": [
+            0,
+            20,
+            40,
+            60
+          ],
+          "encodedPreviews": [
+            0,
+            20,
+            40,
+            60
+          ],
+          "livePngUrls": [
+            0,
+            10,
+            10,
+            10
+          ],
+          "livePngMiB": [
+            0,
+            6.5,
+            6.5,
+            6.5
+          ],
+          "gpuProcessPrivateMiB": [
+            200.6,
+            233.5,
+            236.7,
+            231.7
+          ],
+          "unbufferedPageImageMiB": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "afterClose": [
+            {
+              "seconds": 1.5,
+              "gpuProcessPrivateMiB": 216.1,
+              "processTreePrivateMiB": 1088.4
+            },
+            {
+              "seconds": 30,
+              "gpuProcessPrivateMiB": 117.3,
+              "processTreePrivateMiB": 870.2
+            }
+          ]
+        },
+        "after": {
+          "jumpMs": [
+            344,
+            222,
+            211,
+            208,
+            228,
+            327,
+            277,
+            201,
+            217,
+            222,
+            329,
+            238,
+            273,
+            220,
+            285
+          ],
+          "displayMs": [
+            [
+              185,
+              226,
+              198,
+              188,
+              149,
+              232,
+              156,
+              189,
+              210,
+              155,
+              155,
+              219,
+              206,
+              232,
+              144,
+              167,
+              229,
+              222,
+              237,
+              201
+            ],
+            [
+              73,
+              216,
+              233,
+              227,
+              222,
+              167,
+              195,
+              189,
+              234,
+              182,
+              222,
+              217,
+              219,
+              165,
+              153,
+              158,
+              227,
+              210,
+              229,
+              144
+            ],
+            [
+              74,
+              196,
+              169,
+              165,
+              159,
+              195,
+              231,
+              226,
+              98,
+              158,
+              147,
+              156,
+              213,
+              183,
+              120,
+              162,
+              124,
+              203,
+              139,
+              145
+            ]
+          ],
+          "samplesAtHovers": [
+            0,
+            20,
+            40,
+            60
+          ],
+          "encodedPreviews": [
+            0,
+            20,
+            40,
+            60
+          ],
+          "livePngUrls": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "livePngMiB": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "gpuProcessPrivateMiB": [
+            199.8,
+            233,
+            239.9,
+            238.8
+          ],
+          "unbufferedPageImageMiB": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "afterClose": [
+            {
+              "seconds": 1.5,
+              "gpuProcessPrivateMiB": 220.6,
+              "processTreePrivateMiB": 1002.8
+            },
+            {
+              "seconds": 30,
+              "gpuProcessPrivateMiB": 119.7,
+              "processTreePrivateMiB": 841.6
+            }
+          ]
+        }
+      }
+    },
+    "scan": {
+      "file": "image-only.pdf",
+      "bytes": 51551640,
+      "sha256": "1450157048dd719277e1a3507cb625b04857dc61f28020d315e2729039a5e717",
+      "viewport": [
+        792,
+        786,
+        1
+      ],
+      "pages": 80,
+      "startPage": 68,
+      "search": {
+        "cold": {
+          "query": "model",
+          "matchPage": 0,
+          "matchIdx": -1,
+          "total": 0,
+          "before": {
+            "firstMs": [
+              260,
+              261,
+              257
+            ],
+            "visibleMs": [
+              null,
+              null,
+              null
+            ],
+            "allMs": [
+              276,
+              279,
+              263
+            ],
+            "countUpdates": [
+              0,
+              0,
+              0
+            ]
+          },
+          "after": {
+            "firstMs": [
+              123,
+              122,
+              1018
+            ],
+            "visibleMs": [
+              null,
+              null,
+              null
+            ],
+            "allMs": [
+              132,
+              126,
+              1020
+            ],
+            "countUpdates": [
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      "previews": {
+        "targetPages": [
+          2,
+          6,
+          10,
+          14,
+          18,
+          23,
+          27,
+          31,
+          35,
+          39,
+          43,
+          47,
+          51,
+          55,
+          59,
+          64,
+          68,
+          72,
+          76,
+          80
+        ],
+        "linksPerCycle": 20,
+        "before": {
+          "jumpMs": [
+            52,
+            49,
+            48,
+            49,
+            49,
+            71,
+            64,
+            62,
+            64,
+            61,
+            68,
+            60,
+            59,
+            63,
+            61
+          ],
+          "displayMs": [
+            [
+              138,
+              139,
+              135,
+              119,
+              94,
+              144,
+              67,
+              135,
+              128,
+              59,
+              140,
+              127,
+              104,
+              126,
+              127,
+              130,
+              135,
+              115,
+              140,
+              73
+            ],
+            [
+              91,
+              124,
+              106,
+              109,
+              114,
+              90,
+              85,
+              87,
+              86,
+              122,
+              111,
+              104,
+              119,
+              83,
+              109,
+              59,
+              121,
+              66,
+              105,
+              101
+            ],
+            [
+              97,
+              110,
+              114,
+              107,
+              119,
+              110,
+              108,
+              54,
+              85,
+              105,
+              123,
+              97,
+              114,
+              114,
+              122,
+              82,
+              116,
+              138,
+              72,
+              49
+            ]
+          ],
+          "samplesAtHovers": [
+            0,
+            20,
+            40,
+            60
+          ],
+          "encodedPreviews": [
+            0,
+            20,
+            40,
+            60
+          ],
+          "livePngUrls": [
+            0,
+            8,
+            8,
+            8
+          ],
+          "livePngMiB": [
+            0,
+            11.3,
+            11.3,
+            11.3
+          ],
+          "gpuProcessPrivateMiB": [
+            478.2,
+            653.7,
+            808.8,
+            899.6
+          ],
+          "unbufferedPageImageMiB": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "afterClose": [
+            {
+              "seconds": 1.5,
+              "gpuProcessPrivateMiB": 887.6,
+              "processTreePrivateMiB": 2179.8
+            },
+            {
+              "seconds": 30,
+              "gpuProcessPrivateMiB": 787.9,
+              "processTreePrivateMiB": 1522.4
+            }
+          ]
+        },
+        "after": {
+          "jumpMs": [
+            84,
+            80,
+            82,
+            81,
+            97,
+            83,
+            81,
+            82,
+            82,
+            82,
+            88,
+            82,
+            80,
+            81,
+            82
+          ],
+          "displayMs": [
+            [
+              144,
+              121,
+              122,
+              112,
+              110,
+              126,
+              72,
+              105,
+              107,
+              110,
+              108,
+              107,
+              104,
+              107,
+              109,
+              103,
+              109,
+              107,
+              106,
+              84
+            ],
+            [
+              29,
+              33,
+              31,
+              34,
+              34,
+              33,
+              33,
+              33,
+              33,
+              33,
+              33,
+              33,
+              33,
+              33,
+              33,
+              33,
+              33,
+              34,
+              33,
+              33
+            ],
+            [
+              11,
+              11,
+              10,
+              14,
+              23,
+              12,
+              12,
+              14,
+              13,
+              16,
+              20,
+              14,
+              17,
+              12,
+              15,
+              21,
+              19,
+              15,
+              19,
+              12
+            ]
+          ],
+          "samplesAtHovers": [
+            0,
+            20,
+            40,
+            60
+          ],
+          "encodedPreviews": [
+            0,
+            20,
+            20,
+            20
+          ],
+          "livePngUrls": [
+            0,
+            0,
+            20,
+            20
+          ],
+          "livePngMiB": [
+            0,
+            0,
+            28.3,
+            28.3
+          ],
+          "gpuProcessPrivateMiB": [
+            369.4,
+            551.2,
+            649.1,
+            642.2
+          ],
+          "unbufferedPageImageMiB": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "afterClose": [
+            {
+              "seconds": 1.5,
+              "gpuProcessPrivateMiB": 643.8,
+              "processTreePrivateMiB": 1686.7
+            },
+            {
+              "seconds": 30,
+              "gpuProcessPrivateMiB": 424.6,
+              "processTreePrivateMiB": 1181.1
+            }
+          ]
+        }
+      }
+    }
+  },
+  "interleavedColdSearch": {
+    "browser": "158.0.4370.33",
+    "inputs": {
+      "paper": {
+        "order": [
+          "upstream",
+          "one",
+          "two",
+          "two",
+          "one",
+          "upstream",
+          "one",
+          "two",
+          "upstream",
+          "upstream",
+          "two",
+          "one"
+        ],
+        "upstream": {
+          "firstMs": [
+            465,
+            425,
+            392,
+            406
+          ],
+          "visibleMs": [
+            478,
+            441,
+            395,
+            413
+          ],
+          "allMs": [
+            495,
+            458,
+            459,
+            458
+          ]
+        },
+        "one": {
+          "firstMs": [
+            126,
+            122,
+            124,
+            125
+          ],
+          "visibleMs": [
+            129,
+            127,
+            140,
+            129
+          ],
+          "allMs": [
+            476,
+            492,
+            487,
+            591
+          ]
+        },
+        "two": {
+          "firstMs": [
+            122,
+            124,
+            124,
+            124
+          ],
+          "visibleMs": [
+            126,
+            139,
+            128,
+            129
+          ],
+          "allMs": [
+            610,
+            571,
+            443,
+            758
+          ]
+        }
+      },
+      "text": {
+        "order": [
+          "upstream",
+          "one",
+          "two",
+          "two",
+          "one",
+          "upstream",
+          "one",
+          "two",
+          "upstream",
+          "upstream",
+          "two",
+          "one"
+        ],
+        "upstream": {
+          "firstMs": [
+            750,
+            1092,
+            761,
+            770
+          ],
+          "visibleMs": [
+            754,
+            1097,
+            769,
+            785
+          ],
+          "allMs": [
+            901,
+            1309,
+            918,
+            935
+          ]
+        },
+        "one": {
+          "firstMs": [
+            123,
+            123,
+            123,
+            123
+          ],
+          "visibleMs": [
+            136,
+            136,
+            137,
+            135
+          ],
+          "allMs": [
+            1018,
+            1068,
+            870,
+            967
+          ]
+        },
+        "two": {
+          "firstMs": [
+            123,
+            122,
+            124,
+            124
+          ],
+          "visibleMs": [
+            135,
+            137,
+            137,
+            134
+          ],
+          "allMs": [
+            868,
+            803,
+            869,
+            884
+          ]
+        }
+      }
+    }
+  }
+}

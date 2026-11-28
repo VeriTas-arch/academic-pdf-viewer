@@ -15,7 +15,7 @@ test('production viewer HTML restricts resources and escapes configuration attri
         diffRole: 'modified', diffLabel: label,
         linkPreviewEnabled: true, linkPreviewResolutionScale: 0,
         mouseNavigationEnabled: true, mouseButtonMapping: 'standard',
-        defaultSidebar: 'pages', syncTexMode: 'doubleclick',
+        defaultSidebar: 'pages', syncTexMode: 'doubleclick', copyMode: 'paragraph',
     });
     const policy = html.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)[1];
     const directives = new Map(policy.split(';').filter(value => value.trim()).map(value => {
@@ -35,6 +35,7 @@ test('production viewer HTML restricts resources and escapes configuration attri
     const encoded = html.match(/id="pdf-preview-config" data-config="([^"]+)"/)[1];
     const decoded = encoded.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
     const config = JSON.parse(decoded);
+    assert.equal(config.copyMode, 'paragraph');
     assert.equal(config.diffLabel, label);
     for (const name of ['workerSrc', 'cMapUrl', 'iccUrl', 'standardFontDataUrl', 'wasmUrl']) {
         assert(config[name].startsWith('https://local.webview/assets/pdfviewer/lib/'));

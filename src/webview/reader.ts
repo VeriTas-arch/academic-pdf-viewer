@@ -5,14 +5,7 @@
 (function () {
     type NavigationDirection = "back" | "forward";
 
-    interface NavigationPoint {
-        pageNumber: number;
-        scrollTop: number;
-        scrollLeft: number;
-        scale: number;
-        pdfLeft: number | null;
-        pdfTop: number | null;
-    }
+    type NavigationPoint = AcademicNavigationPoint;
 
     interface SyncTexTextHint {
         context: string;
@@ -31,6 +24,7 @@
     if (!config.diffRole) {
         post({ type: "webview.documentReady" });
     }
+    let defaultAltShortcuts = config.defaultAltShortcuts !== false;
     let mouseNavigationEnabled = config.mouseNavigationEnabled !== false;
     let mouseButtonMapping: AcademicMouseButtonMapping = config.mouseButtonMapping === "swapped" ? "swapped" : "standard";
     let syncTexMode: "off" | "doubleclick" | "rightclick" = "off";
@@ -38,6 +32,13 @@
         post({ type: "webview.ready" });
     }, { once: true });
     window.addEventListener("keydown", handleViewerShortcutBoundary, true);
+    window.addEventListener("drop", event => {
+        if (event.dataTransfer?.files[0]?.type === "application/pdf") {
+            // Keep a dropped file from replacing the PDF bound to this VS Code tab.
+            event.preventDefault();
+            event.stopPropagation();
+        }
+    }, true);
     window.addEventListener("mousedown", handleMouseNavigation, true);
     window.addEventListener("dblclick", handleSyncTexDoubleClick, true);
     window.addEventListener("contextmenu", handleSyncTexContextMenu, true);
@@ -77,9 +78,9 @@
             this._forwardStack = [];
         }
 
-        reset() {
-            this._backStack = [];
-            this._forwardStack = [];
+        reset(state?: AcademicReaderState) {
+            this._backStack = state?.back ?? [];
+            this._forwardStack = state?.forward ?? [];
         }
 
         pushDeparture(location: NavigationPoint | null): void {
@@ -88,6 +89,7 @@
             }
             this._backStack.push(location);
             this._forwardStack = [];
+            saveReaderState();
         }
 
         go(direction: NavigationDirection, currentLocation: NavigationPoint | null): void {
@@ -101,27 +103,8 @@
                 to.push(currentLocation);
             }
             this._onNavigate(destination);
+            saveReaderState();
         }
-    }
-
-    function normalizeLocation(location: NavigationPoint | null): NavigationPoint | null {
-        if (!location) {
-            return null;
-        }
-        const pdfLeft = typeof location.pdfLeft === "number" && Number.isFinite(location.pdfLeft)
-            ? Math.round(location.pdfLeft)
-            : null;
-        const pdfTop = typeof location.pdfTop === "number" && Number.isFinite(location.pdfTop)
-            ? Math.round(location.pdfTop)
-            : null;
-        return {
-            pageNumber: location.pageNumber,
-            scrollTop: Math.round(location.scrollTop),
-            scrollLeft: Math.round(location.scrollLeft),
-            scale: Math.round(location.scale * 10000) / 10000,
-            pdfLeft,
-            pdfTop
-        };
     }
 
     function locationsEqual(a: NavigationPoint | undefined | null, b: NavigationPoint | undefined | null): boolean {
@@ -131,7 +114,7 @@
         return a.pageNumber === b.pageNumber
             && a.scrollTop === b.scrollTop
             && a.scrollLeft === b.scrollLeft
-            && Math.abs(a.scale - b.scale) < 0.0001
+            && a.scaleValue === b.scaleValue
             && a.pdfLeft === b.pdfLeft
             && a.pdfTop === b.pdfTop;
     }
@@ -145,14 +128,14 @@
         const { container } = viewer;
         const pdfLocation = pdfjsAdapter.getPdfLocation(viewer);
 
-        return normalizeLocation({
+        return {
             pageNumber: viewer.currentPageNumber,
-            scrollTop: container.scrollTop,
-            scrollLeft: container.scrollLeft,
-            scale: viewer.currentScale,
-            pdfLeft: pdfLocation.left,
-            pdfTop: pdfLocation.top
-        });
+            scrollTop: Math.round(container.scrollTop),
+            scrollLeft: Math.round(container.scrollLeft),
+            scaleValue: viewer.currentScaleValue || String(viewer.currentScale),
+            pdfLeft: pdfLocation.left === null ? null : Math.round(pdfLocation.left),
+            pdfTop: pdfLocation.top === null ? null : Math.round(pdfLocation.top)
+        };
     }
 
     function restoreLocation(location: NavigationPoint): void {
@@ -162,56 +145,28 @@
         }
 
         restoring = true;
-        const app = pdfjsAdapter.getApplication();
-        const pdfLeft = typeof location.pdfLeft === "number" && Number.isFinite(location.pdfLeft) ? location.pdfLeft : 0;
-        const pdfTop = typeof location.pdfTop === "number" && Number.isFinite(location.pdfTop) ? location.pdfTop : 0;
-        if (canRestoreWithPdfDestination(location, viewer)) {
-            viewer.scrollPageIntoView({
-                pageNumber: location.pageNumber,
-                destArray: [
-                    null,
-                    { name: "XYZ" },
-                    pdfLeft,
-                    pdfTop,
-                    location.scale
-                ],
-                allowNegativeOffset: true,
-                ignoreDestinationZoom: false
-            });
-            finishRestore(viewer.container, location);
-            return;
+        try {
+            viewer.currentPageNumber = location.pageNumber;
+            viewer.currentScaleValue = location.scaleValue;
+            if (location.pdfLeft !== null && location.pdfTop !== null) {
+                viewer.scrollPageIntoView({
+                    pageNumber: location.pageNumber,
+                    destArray: [null, { name: "XYZ" }, location.pdfLeft, location.pdfTop, null],
+                    allowNegativeOffset: true,
+                    ignoreDestinationZoom: true
+                });
+            } else {
+                viewer.container.scrollTop = location.scrollTop;
+                viewer.container.scrollLeft = location.scrollLeft;
+            }
+            viewer.update();
+        } finally {
+            restoring = false;
         }
-
-        viewer.currentScaleValue = String(location.scale);
-        if (app && app.pdfLinkService) {
-            app.pdfLinkService.goToPage(location.pageNumber);
-        }
-        finishRestore(viewer.container, location);
-    }
-
-    function canRestoreWithPdfDestination(location: NavigationPoint, viewer: PdfJsViewer): boolean {
-        const hasPdfPosition = typeof location.pdfLeft === "number"
-            && Number.isFinite(location.pdfLeft)
-            && typeof location.pdfTop === "number"
-            && Number.isFinite(location.pdfTop);
-        return Number.isFinite(location.pageNumber)
-            && hasPdfPosition
-            && Number.isFinite(location.scale)
-            && typeof viewer.scrollPageIntoView === "function";
-    }
-
-    function finishRestore(container: HTMLElement, location: NavigationPoint): void {
-        requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-                container.scrollTop = location.scrollTop;
-                container.scrollLeft = location.scrollLeft;
-                restoring = false;
-            });
-        });
     }
 
     function recordDeparture(): void {
-        if (restoring || !history) {
+        if (restoring || pdfjsAdapter.restoringFindMatch || !fingerprint || !history) {
             return;
         }
         history.pushDeparture(captureLocation());
@@ -251,6 +206,7 @@
 
     function handleNavigationMessage(data: AcademicExtensionToWebviewMessage): void {
         if (data.type === "navigation.configure") {
+            defaultAltShortcuts = data.defaultAltShortcuts;
             mouseNavigationEnabled = data.mouseButtonsEnabled;
             mouseButtonMapping = data.mouseButtonMapping;
         } else if (data.type === "navigation.back" || data.type === "navigation.forward") {
@@ -312,7 +268,7 @@
     function isInteractivePointerTarget(target: EventTarget | null): boolean {
         return target instanceof Element
             && target.closest(
-                "a, button, input, textarea, select, option, [contenteditable]:not([contenteditable='false'])",
+                "a, button, .academic-citation-link, input, textarea, select, option, [contenteditable]:not([contenteditable='false'])",
             ) !== null;
     }
 
@@ -492,14 +448,14 @@
     }
 
     function handleKeyDown(event: KeyboardEvent): void {
-        if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        if (!defaultAltShortcuts || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
             return;
         }
         const direction = event.key === "ArrowLeft" ? "back" : event.key === "ArrowRight" ? "forward" : undefined;
         if (!direction) {
             return;
         }
-        event.preventDefault();
+        consumeShortcut(event);
         if (!event.repeat && !pressedNavigationKeys[direction]) {
             pressedNavigationKeys[direction] = true;
             history?.go(direction, captureLocation());
@@ -635,19 +591,120 @@
 
     let history: NavigationHistory | null = null;
     let restoring = false;
+    let fingerprint: string | undefined;
+
+    function saveReaderState(): void {
+        if (fingerprint && history) {
+            window.academicExtensionMessages.setState({
+                fingerprint,
+                back: history._backStack.slice(-100),
+                forward: history._forwardStack.slice(-100),
+                find: pdfjsAdapter.captureFindState(window.PDFViewerApplication),
+                sidebar: pdfjsAdapter.getSidebarState()
+            });
+        }
+    }
+
+    function configureFindBar(): void {
+        const bar = document.getElementById("findbar")!;
+        const options = document.createElement("button");
+        options.id = "academicFindOptions";
+        options.type = "button";
+        options.className = "toolbarButton";
+        options.title = "Find options";
+        options.setAttribute("aria-label", options.title);
+        options.setAttribute("aria-controls", "findbarOptionsOneContainer findbarOptionsTwoContainer");
+        options.setAttribute("aria-expanded", "false");
+        options.addEventListener("click", () => {
+            options.setAttribute("aria-expanded", String(options.getAttribute("aria-expanded") === "false"));
+        });
+        document.getElementById("findInputContainer")!.append(options);
+        // Reserve the actual height, including wrapped translations and search feedback.
+        new ResizeObserver(() => {
+            document.documentElement.style.setProperty("--academic-find-height", `${bar.offsetHeight}px`);
+        }).observe(bar);
+    }
+
+    function closeNarrowSidebar(event: Event): void {
+        if (!(event.target instanceof Element) || !window.matchMedia("(max-width: 840px)").matches) {
+            return;
+        }
+        const thumbnail = event.target.closest("#thumbnailsView .thumbnailImageContainer");
+        if (event instanceof KeyboardEvent ? !thumbnail || !["Enter", " "].includes(event.key)
+            : !thumbnail && !event.target.closest('#outlinesView a[href^="#"]:not([href="#"])')) {
+            return;
+        }
+        // The thumbnail handles navigation and stops propagation. Close after its own handler.
+        setTimeout(() => {
+            if (pdfjsAdapter.getSidebarState()?.isOpen) {
+                document.getElementById("viewsManagerToggleButton")?.click();
+                pdfjsAdapter.getViewer()?.container.focus({ preventScroll: true });
+            }
+        }, 0);
+    }
 
     async function initialize(app: PdfJsApplication): Promise<void> {
         await app.initializedPromise;
+        configureFindBar();
+        const sidebar = document.getElementById("viewsManagerContent")!;
+        sidebar.addEventListener("click", closeNarrowSidebar, true);
+        sidebar.addEventListener("keydown", closeNarrowSidebar, true);
+        // Move the already-bound Print control out of the narrow-screen group.
+        const print = document.getElementById("secondaryPrint");
+        if (print) {
+            document.getElementById("secondaryOpenFile")?.replaceWith(print);
+        }
+        document.getElementById("secondaryDownload")?.remove();
+        const primaryFileTools = document.getElementById("printButton")?.parentElement;
+        if (primaryFileTools?.nextElementSibling?.classList.contains("verticalToolbarSeparator")) {
+            primaryFileTools.nextElementSibling.remove();
+        }
+        primaryFileTools?.remove();
+
+        const fitWidth = document.createElement("button");
+        fitWidth.id = "academicFitWidth";
+        fitWidth.type = "button";
+        fitWidth.className = "toolbarButton labeled";
+        const label = document.createElement("span");
+        label.dataset.l10nId = "pdfjs-page-scale-width";
+        fitWidth.append(label);
+        fitWidth.addEventListener("click", () => {
+            app.pdfViewer.currentScaleValue = "page-width";
+            document.getElementById("secondaryToolbarToggleButton")?.click();
+            app.pdfViewer.container.focus({ preventScroll: true });
+        });
+        document.getElementById("secondaryToolbarButtonContainer")?.prepend(fitWidth);
         history = new NavigationHistory(restoreLocation);
         patchExplicitNavigation(app);
         setSyncTexPageContexts();
 
-        app.eventBus.on("pagesinit", setSyncTexPageContexts);
-
-        app.eventBus.on("documentloaded", () => {
+        app.eventBus.on("pagesinit", () => {
+            fingerprint = undefined;
+            setSyncTexPageContexts();
             history?.reset();
             patchExplicitNavigation(app);
         });
+
+        window.addEventListener("academic-pdf-document-loaded", event => {
+            const detail = (event as CustomEvent<{ available: boolean; fingerprint: string }>).detail;
+            const state = window.academicExtensionMessages.getState();
+            if (detail.available && state?.fingerprint === detail.fingerprint) {
+                history?.reset(state);
+                if (state.sidebar) {
+                    pdfjsAdapter.restoreSidebarState(state.sidebar);
+                }
+                if (state.find) {
+                    pdfjsAdapter.restoreFindState(app, state.find);
+                }
+            }
+            fingerprint = detail.available ? detail.fingerprint : undefined;
+        });
+        app.eventBus.on("pagesdestroy", () => { fingerprint = undefined; });
+        app.eventBus.on("sidebarviewchanged", saveReaderState);
+        app.eventBus.on("find", saveReaderState);
+        app.eventBus.on("updatefindcontrolstate", saveReaderState);
+        app.eventBus.on("findbarclose", saveReaderState);
+        document.getElementById("findInput")?.addEventListener("focus", saveReaderState);
 
         subscribe(handleNavigationMessage);
         window.addEventListener("keydown", handleKeyDown, true);

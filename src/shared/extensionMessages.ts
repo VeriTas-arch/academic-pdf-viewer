@@ -2,6 +2,7 @@
 
 type AcademicExtensionToWebviewMessage = import("./protocol").ExtensionToWebviewMessage;
 type AcademicWebviewToExtensionMessage = import("./protocol").WebviewToExtensionMessage;
+type AcademicCopyMode = import("./protocol").CopyMode;
 type AcademicDiffNavigationDirection = import("./protocol").DiffNavigationDirection;
 type AcademicDiffRole = import("./protocol").DiffRole;
 type AcademicMouseButtonMapping = import("./protocol").MouseButtonMapping;
@@ -14,6 +15,8 @@ interface AcademicExtensionMessageProtocol {
     isMessage(value: unknown): value is AcademicExtensionToWebviewMessage;
     subscribe(listener: (message: AcademicExtensionToWebviewMessage) => void): () => void;
     post(message: AcademicWebviewToExtensionMessage): void;
+    getState(): AcademicReaderState | undefined;
+    setState(state: AcademicReaderState): void;
 }
 
 interface Window {
@@ -34,11 +37,15 @@ interface Window {
         }
 
         switch (value.type) {
+            case "selection.copyParagraph":
+                return isPositiveInteger(value.requestId);
+            case "selection.configure":
+                return value.copyMode === "original" || value.copyMode === "paragraph";
             case "navigation.back":
             case "navigation.forward":
                 return true;
             case "navigation.configure":
-                return typeof value.mouseButtonsEnabled === "boolean"
+                return typeof value.defaultAltShortcuts === "boolean" && typeof value.mouseButtonsEnabled === "boolean"
                     && (value.mouseButtonMapping === "standard" || value.mouseButtonMapping === "swapped");
             case "sidebar.configure":
                 return isSidebarView(value.defaultSidebar);
@@ -58,7 +65,7 @@ interface Window {
                 return isPositiveInteger(value.loadId)
                     && typeof value.isEmptyRevision === "boolean"
                     && isPdfData(value.data, value.isEmptyRevision)
-                    && isBoundedNonEmptyString(value.fingerprint)
+                    && isBoundedNonEmptyString(value.fingerprint) && isBoundedNonEmptyString(value.filename)
                     && typeof value.preserveView === "boolean";
             case "document.loadRange":
                 return isPositiveInteger(value.loadId)
@@ -90,9 +97,15 @@ interface Window {
                     && isPositiveInteger(value.pageNumber)
                     && isNormalizedNumber(value.pageRatio)
                     && isNormalizedNumber(value.documentRatio);
+            case "diff.alignmentSource":
+                return isPositiveInteger(value.loadId) && value.data instanceof ArrayBuffer
+                    && value.data.byteLength <= maximumPdfBytes;
             case "diff.navigate":
                 return isPositiveInteger(value.sessionId)
                     && isDiffNavigationDirection(value.direction);
+            case "diff.scanStatus":
+                return isPositiveInteger(value.sessionId) && isPositiveInteger(value.requestId)
+                    && (value.status === "noPrevious" || value.status === "noNext" || value.status === "idle");
             case "diff.scanForChange":
                 return isPositiveInteger(value.sessionId)
                     && isPositiveInteger(value.requestId)
@@ -187,7 +200,7 @@ interface Window {
     function isPdfData(value: unknown, isEmptyRevision: boolean): value is ArrayBuffer {
         return value instanceof ArrayBuffer
             && value.byteLength <= maximumPdfBytes
-            && (value.byteLength === 0) === isEmptyRevision;
+            && (!isEmptyRevision || value.byteLength === 0);
     }
 
     function isPositiveInteger(value: unknown): value is number {
@@ -253,6 +266,12 @@ interface Window {
             },
             post(message) {
                 (vscode ??= acquireVsCodeApi()).postMessage(message);
+            },
+            getState() {
+                return (vscode ??= acquireVsCodeApi()).getState();
+            },
+            setState(state) {
+                (vscode ??= acquireVsCodeApi()).setState(state);
             },
         };
     }

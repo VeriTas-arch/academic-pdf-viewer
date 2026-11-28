@@ -23,7 +23,7 @@ export async function findNextDiffPage(startPage, lastPage, direction, loadRegio
             };
         }
     }
-    return undefined;
+    return null;
 }
 const colorDeltaThreshold = 60;
 const minimumChangedPixelsPerRegion = 3;

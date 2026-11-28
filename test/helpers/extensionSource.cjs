@@ -3,6 +3,7 @@ const path = require('node:path');
 const ts = require('typescript');
 
 function loadSource(relativePath, vscode, overrides = {}) {
+    vscode = { env: { language: 'en-US' }, ...vscode };
     const modules = new Map();
     function load(filename) {
         const absolute = path.resolve(filename);

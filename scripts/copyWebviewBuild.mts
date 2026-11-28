@@ -16,4 +16,7 @@ await copyFile(
     join(buildRoot, 'shared', 'extensionMessages.js'),
     join(outputRoot, 'extensionMessages.js'),
 );
+for (const stylesheet of ['reader.css', 'citationPreview.css']) {
+    await copyFile(join(projectRoot, 'src', 'webview', stylesheet), join(outputRoot, stylesheet));
+}
 await rm(buildRoot, { recursive: true, force: true });

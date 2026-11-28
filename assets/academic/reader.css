@@ -4,6 +4,156 @@
     font-size: 12px;
 }
 
+:root:has(body:is(.vscode-dark, .vscode-high-contrast)) {
+    color-scheme: dark;
+}
+
+:root:has(body:is(.vscode-light, .vscode-high-contrast-light)) {
+    color-scheme: light;
+}
+
+#toolbarContainer {
+    --main-color: var(--vscode-foreground, CanvasText);
+    --toolbar-bg-color: var(--vscode-editor-background, Canvas);
+    --toolbar-border-color: var(--vscode-contrastBorder, var(--vscode-widget-border, color-mix(in srgb, var(--main-color) 20%, transparent)));
+    --toolbar-icon-bg-color: var(--vscode-icon-foreground, var(--main-color));
+    --toolbar-icon-hover-bg-color: var(--toolbar-icon-bg-color);
+    --field-color: var(--vscode-input-foreground, var(--main-color));
+    --field-bg-color: var(--vscode-input-background, Canvas);
+    --field-border-color: var(--vscode-input-border, var(--toolbar-border-color));
+    --dropdown-btn-bg-color: var(--vscode-dropdown-background, var(--field-bg-color));
+    --button-hover-color: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--main-color) 12%, transparent));
+    --toggled-btn-color: var(--main-color);
+    --toggled-btn-bg-color: var(--vscode-toolbar-activeBackground, var(--button-hover-color));
+    --separator-color: var(--toolbar-border-color);
+    --doorhanger-bg-color: var(--vscode-menu-background, var(--vscode-editorWidget-background, Canvas));
+    --doorhanger-border-color: var(--vscode-menu-border, var(--toolbar-border-color));
+    --doorhanger-hover-color: var(--vscode-menu-selectionForeground, var(--main-color));
+    --doorhanger-separator-color: var(--vscode-menu-separatorBackground, var(--separator-color));
+    --focus-outline-color: var(--vscode-focusBorder, Highlight);
+    color: var(--main-color);
+}
+
+#viewsManager {
+    --sidebar-bg-color: var(--vscode-sideBar-background, var(--doorhanger-bg-color));
+    --views-text-color: var(--vscode-sideBar-foreground, var(--main-color));
+    --button-hover-bg: var(--button-hover-color);
+}
+
+#toolbarContainer .popupMenu {
+    --menu-bg: var(--doorhanger-bg-color);
+    --menu-text-color: var(--vscode-menu-foreground, var(--main-color));
+    --menuitem-hover-bg: var(--vscode-menu-selectionBackground, var(--button-hover-color));
+}
+
+#toolbarContainer :is(button, select, input):focus-visible {
+    outline: 1px solid var(--focus-outline-color);
+    outline-offset: -1px;
+}
+
+#toolbarContainer .toolbarField:focus {
+    border-color: var(--focus-outline-color);
+}
+
+#toolbarContainer #findbar {
+    position: fixed;
+    inset: var(--toolbar-height) 0 auto;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    height: auto;
+    flex-flow: row wrap;
+    align-items: center;
+    padding-inline: 4px;
+    border: 0;
+    border-block-end: 1px solid var(--toolbar-border-color);
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--vscode-editorWidget-background, var(--toolbar-bg-color));
+}
+
+#findbar::before, #findbar::after {
+    display: none;
+}
+
+#outerContainer:has(#findbar:not(.hidden)) #viewerContainer:not(.pdfPresentationMode) {
+    inset-block-start: calc(var(--toolbar-height) + var(--academic-find-height, 0px));
+}
+
+#findbar #findbarMessageContainer #findResultsCount {
+    height: auto;
+    background: transparent;
+    color: var(--main-color);
+}
+
+#findbar #findInputContainer #findInput[data-status="notFound"] {
+    background: var(--vscode-inputValidation-errorBackground, var(--field-bg-color));
+    border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground, #c33));
+}
+
+#academicFindOptions {
+    display: none;
+}
+
+@media (max-width: 840px) {
+    #mainContainer {
+        min-width: 0;
+    }
+
+    #academicFindOptions {
+        display: inline-flex;
+    }
+
+    #academicFindOptions::before {
+        mask-image: url("../pdfviewer/lib/web/images/toolbarButton-menuArrow.svg");
+    }
+
+    #academicFindOptions[aria-expanded="true"]::before {
+        transform: rotate(180deg);
+    }
+
+    #toolbarContainer #findbar:not(:has(#academicFindOptions[aria-expanded="true"])) :is(#findbarOptionsOneContainer, #findbarOptionsTwoContainer) {
+        display: none;
+    }
+
+    #toolbarContainer #findInputContainer {
+        flex: 1 1 170px;
+        margin: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+
+    #findInputContainer .loadingInput {
+        flex: 1;
+        min-width: 0;
+    }
+
+    #findbar #findInputContainer #findInput {
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    #toolbarContainer #findbar #findbarMessageContainer {
+        height: auto;
+        flex-flow: row wrap;
+        align-items: center;
+    }
+}
+
+.academicTextDrag :is(.academic-citation-link, .linkAnnotation[data-internal-link], .linkAnnotation[data-internal-link] a) {
+    pointer-events: none !important;
+}
+
+#secondaryToolbar #academicFitWidth {
+    display: none;
+}
+
+@media (max-width: 560px) {
+    #secondaryToolbar #academicFitWidth {
+        display: flex;
+    }
+}
+
 #academicPdfDocumentState {
     position: fixed;
     inset: 0;
@@ -72,8 +222,8 @@ body.academicPdfDocumentUnavailable #academicPdfDocumentState {
     margin-inline-start: 4px;
     padding: 2px 7px;
     overflow: hidden;
-    color: var(--vscode-foreground, #1f1f1f);
-    background: var(--vscode-toolbar-hoverBackground, rgba(127, 127, 127, 0.12));
+    color: var(--vscode-badge-foreground, CanvasText);
+    background: var(--vscode-badge-background, Canvas);
     border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, rgba(127, 127, 127, 0.35)));
     border-radius: 5px;
     font-family: var(--vscode-font-family, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
@@ -97,9 +247,21 @@ body.academicPdfDocumentUnavailable #academicPdfDocumentState {
     background: var(--academic-pdf-diff-accent);
 }
 
-body.vscode-dark .academicPdfDiffStatus,
-body.vscode-high-contrast .academicPdfDiffStatus {
-    color: #ffffff;
+#toolbarContainer #toolbarViewerLeft:has(.academicPdfDiffStatus) {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.academicPdfDiffStatus > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+@media (max-width: 840px) {
+    .academicPdfDiffStatus:not(.has-feedback) .academicPdfDiffDetail,
+    .academicPdfDiffStatus.has-feedback .academicPdfDiffLabel {
+        display: none;
+    }
 }
 
 .academicPdfDiffStatus--original {

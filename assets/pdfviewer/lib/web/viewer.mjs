@@ -6708,6 +6708,7 @@ class PDFFindController {
   #updateMatchesCountOnProgress = true;
   #delay = 0;
   #visitedPagesCount = 0;
+  #matchesCountFrame = null;
   #copiedPageData = null;
   #savedPageData = null;
   constructor({
@@ -6820,6 +6821,10 @@ class PDFFindController {
     });
   }
   #reset() {
+    if (this.#matchesCountFrame !== null) {
+      cancelAnimationFrame(this.#matchesCountFrame);
+      this.#matchesCountFrame = null;
+    }
     this._highlightMatches = false;
     this._scrollMatches = false;
     this._pdfDocument = null;
@@ -7022,18 +7027,28 @@ class PDFFindController {
     if (this._extractTextPromises.length > 0) {
       return;
     }
-    let deferred = Promise.resolve();
+    const pagesCount = this._linkService.pagesCount;
+    const reads = [Promise.resolve()];
+    // For short documents, sequential extraction avoids contention in the single PDF worker.
+    if (pagesCount >= 128) {
+      reads.push(Promise.resolve());
+    }
     const textOptions = {
       disableNormalization: true
     };
     const pdfDoc = this._pdfDocument;
-    for (let i = 0, ii = this._linkService.pagesCount; i < ii; i++) {
+    const start = this._linkService.page - 1;
+    const step = this.#state.findPrevious ? -1 : 1;
+    // Keep the native page indices and start extracting where the reader is searching.
+    for (let offset = 0; offset < pagesCount; offset++) {
+      const i = (start + step * offset + pagesCount) % pagesCount;
+      const lane = offset % reads.length;
       const {
         promise,
         resolve
       } = Promise.withResolvers();
       this._extractTextPromises[i] = promise;
-      deferred = deferred.then(async () => {
+      reads[lane] = reads[lane].then(async () => {
         if (pdfDoc !== this._pdfDocument) {
           resolve();
           return;
@@ -7097,12 +7112,16 @@ class PDFFindController {
       this.#visitedPagesCount = 0;
       this._matchesCountTotal = 0;
       this.#updateAllPages();
+      const pdfDoc = this._pdfDocument;
       for (let i = 0; i < numPages; i++) {
         if (this._pendingFindMatches.has(i)) {
           continue;
         }
         this._pendingFindMatches.add(i);
         this._extractTextPromises[i].then(() => {
+          if (pdfDoc !== this._pdfDocument) {
+            return;
+          }
           this._pendingFindMatches.delete(i);
           this.#calculateMatch(i);
         });
@@ -7316,9 +7335,15 @@ class PDFFindController {
     };
   }
   #updateUIResultsCount() {
-    this._eventBus.dispatch("updatefindmatchescount", {
-      source: this,
-      matchesCount: this.#requestMatchesCount()
+    if (this.#matchesCountFrame !== null) {
+      return;
+    }
+    this.#matchesCountFrame = requestAnimationFrame(() => {
+      this.#matchesCountFrame = null;
+      this._eventBus.dispatch("updatefindmatchescount", {
+        source: this,
+        matchesCount: this.#requestMatchesCount()
+      });
     });
   }
   #updateUIState(state, previous = false) {
@@ -7362,8 +7387,9 @@ class PDFFindBar {
     this.toggleButton.addEventListener("click", () => {
       this.toggle();
     });
-    this.findField.addEventListener("input", () => {
-      this.dispatchEvent("");
+    this.findField.addEventListener("input", event => {
+      const committed = !event.isComposing && ["insertFromPaste", "insertFromDrop", "insertReplacementText"].includes(event.inputType);
+      this.dispatchEvent(committed ? "input" : "");
     });
     this.bar.addEventListener("keydown", ({
       keyCode,
@@ -19150,6 +19176,7 @@ const PDFViewerApplication = {
     const findController = this.findController = new PDFFindController({
       linkService,
       eventBus,
+      delay: 120,
       updateMatchesCountOnProgress: true
     });
     const pdfScriptingManager = this.pdfScriptingManager = new PDFScriptingManager({

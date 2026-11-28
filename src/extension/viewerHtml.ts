@@ -1,15 +1,17 @@
 import { readFileSync } from 'node:fs';
 import * as vscode from 'vscode';
 
-import type { MouseButtonMapping, SidebarView, SyncTexMode } from '../shared/protocol';
+import type { CopyMode, MouseButtonMapping, SidebarView, SyncTexMode } from '../shared/protocol';
 
 const VIEWER_HTML_RELATIVE_PATH = ['assets', 'pdfviewer', 'lib', 'web', 'viewer.html'];
 
 interface ViewerHtmlOptions {
+    copyMode: CopyMode;
     diffRole?: 'original' | 'modified';
     diffLabel?: string;
     linkPreviewEnabled: boolean;
     linkPreviewResolutionScale: number;
+    defaultAltShortcuts: boolean;
     mouseNavigationEnabled: boolean;
     mouseButtonMapping: MouseButtonMapping;
     defaultSidebar: SidebarView;
@@ -56,6 +58,8 @@ export function renderViewerHtml(
         vscode.Uri.joinPath(extensionUri, 'assets', 'pdfviewer', 'lib', ...paths),
     ).toString();
     const settings = {
+        language: vscode.env.language,
+        copyMode: options.copyMode,
         cMapUrl: `${libUri('web', 'cmaps')}/`,
         iccUrl: `${libUri('web', 'iccs')}/`,
         imageResourcesPath: `${libUri('web', 'images')}/`,
@@ -66,6 +70,7 @@ export function renderViewerHtml(
         diffLabel: options.diffLabel,
         linkPreviewEnabled: options.linkPreviewEnabled,
         linkPreviewResolutionScale: options.linkPreviewResolutionScale,
+        defaultAltShortcuts: options.defaultAltShortcuts,
         mouseNavigationEnabled: options.mouseNavigationEnabled,
         mouseButtonMapping: options.mouseButtonMapping,
         defaultSidebar: options.defaultSidebar,
@@ -90,6 +95,7 @@ export function renderViewerHtml(
 <script src="${escapeHtmlAttribute(libUri('build', 'pdf.mjs'))}" type="module"></script>
 <script src="${escapeHtmlAttribute(libUri('web', 'viewer.mjs'))}" type="module"></script>
 <script src="${escapeHtmlAttribute(assetUri('academic', 'reader.js'))}"></script>
+<script src="${escapeHtmlAttribute(assetUri('academic', 'textSelection.mjs'))}" type="module"></script>
 <script src="${escapeHtmlAttribute(assetUri('academic', 'citationPreview.js'))}" type="module"></script>${options.diffRole
         ? `\n<script src="${escapeHtmlAttribute(assetUri('academic', 'pdfDiff.js'))}" type="module"></script>`
         : ''}`;

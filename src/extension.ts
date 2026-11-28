@@ -45,6 +45,7 @@ export function activate(context: vscode.ExtensionContext): AcademicPdfViewerApi
         vscode.commands.registerCommand('academicPdfViewer.reload', () => {
             return provider.reloadActive();
         }),
+        vscode.commands.registerCommand('academicPdfViewer.copyAsParagraph', () => provider.copyAsParagraph()),
         vscode.commands.registerCommand('academicPdfViewer.tex.synctexForward', tex.synctexForward),
         vscode.commands.registerCommand('academicPdfViewer.tex.synctexInverse', () => (
             provider.inverseSyncTexFromContextMenu()
@@ -52,16 +53,21 @@ export function activate(context: vscode.ExtensionContext): AcademicPdfViewerApi
         vscode.commands.registerCommand('academicPdfViewer.toggleLinkPreview', async () => {
             const enabled = await provider.toggleLinkPreviewActive();
             if (enabled !== undefined) {
-                void vscode.window.showInformationMessage(`PDF link preview ${enabled ? 'enabled' : 'disabled'}.`);
+                void vscode.window.showInformationMessage(enabled
+                    ? 'PDF link preview enabled.' : 'PDF link preview disabled.');
             }
         }),
         vscode.workspace.onDidChangeConfiguration(event => {
+            if (event.affectsConfiguration('academicPdfViewer.copy.mode')) {
+                provider.refreshCopyConfiguration();
+            }
             if (event.affectsConfiguration('academicPdfViewer.linkPreview')) {
                 provider.refreshLinkPreviewConfiguration();
             }
-            if (event.affectsConfiguration('academicPdfViewer.navigation.mouseButtons')
+            if (event.affectsConfiguration('academicPdfViewer.navigation.defaultAltShortcuts')
+                || event.affectsConfiguration('academicPdfViewer.navigation.mouseButtons')
                 || event.affectsConfiguration('academicPdfViewer.navigation.mouseButtonMapping')) {
-                provider.refreshMouseNavigationConfiguration();
+                provider.refreshNavigationConfiguration();
             }
             if (event.affectsConfiguration('academicPdfViewer.navigation.defaultSidebar')) {
                 provider.refreshSidebarConfiguration();
@@ -79,7 +85,8 @@ export function activate(context: vscode.ExtensionContext): AcademicPdfViewerApi
                 if (result === undefined) {
                     void vscode.window.showInformationMessage('PDF diff highlights are only available in a PDF diff editor.');
                 } else {
-                    void vscode.window.showInformationMessage(`PDF diff highlights ${result ? 'enabled' : 'disabled'}.`);
+                    void vscode.window.showInformationMessage(result
+                        ? 'PDF diff highlights enabled.' : 'PDF diff highlights disabled.');
                 }
             } catch (error) {
                 const detail = error instanceof Error ? error.message : String(error);

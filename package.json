@@ -2,7 +2,7 @@
     "name": "academic-pdf-viewer",
     "displayName": "Academic PDF Viewer",
     "description": "A VS Code PDF reader for academic papers.",
-    "version": "1.3.4",
+    "version": "1.4.0",
     "icon": "image/icon.png",
     "publisher": "ovolab-veritas",
     "repository": {
@@ -63,6 +63,11 @@
                 "icon": "$(refresh)"
             },
             {
+                "command": "academicPdfViewer.copyAsParagraph",
+                "title": "PDF: Copy as Paragraph",
+                "enablement": "activeCustomEditorId == academicPdfViewer.pdf"
+            },
+            {
                 "command": "academicPdfViewer.tex.synctexForward",
                 "title": "PDF: SyncTeX Forward Search"
             },
@@ -114,6 +119,20 @@
         "configuration": {
             "title": "Academic PDF Viewer",
             "properties": {
+                "academicPdfViewer.copy.mode": {
+                    "type": "string",
+                    "enum": [
+                        "paragraph",
+                        "original"
+                    ],
+                    "enumDescriptions": [
+                        "Join wrapped lines and remove recognizable margin line numbers.",
+                        "Copy the original text selection, including line breaks."
+                    ],
+                    "default": "paragraph",
+                    "scope": "window",
+                    "description": "Choose the format for selected PDF text copied with Ctrl+C (Cmd+C on macOS)."
+                },
                 "academicPdfViewer.linkPreview.enabled": {
                     "type": "boolean",
                     "default": true,
@@ -214,12 +233,21 @@
         "menus": {
             "webview/context": [
                 {
+                    "command": "academicPdfViewer.copyAsParagraph",
+                    "when": "webviewId == academicPdfViewer.pdf && academicPdfTextSelected",
+                    "group": "clipboard@2"
+                },
+                {
                     "command": "academicPdfViewer.tex.synctexInverse",
                     "when": "webviewId == academicPdfViewer.pdf && webviewSection == pdfPage && config.academicPdfViewer.tex.synctex == rightclick",
                     "group": "navigation@1"
                 }
             ],
             "commandPalette": [
+                {
+                    "command": "academicPdfViewer.copyAsParagraph",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf"
+                },
                 {
                     "command": "academicPdfViewer.tex.synctexForwardFromCursor",
                     "when": "config.academicPdfViewer.tex.bridge.enabled && isWorkspaceTrusted && resourceScheme == file && resourceExtname == .tex"
@@ -305,7 +333,8 @@
         "pdfjs:verify": "node ./scripts/pdfjsVendor.mts verify",
         "test": "node --test \"test/*.test.*\"",
         "test:extension": "node test/extensionHost/run.mjs",
-        "test:viewer": "node --test test/viewer/smoke.test.mjs"
+        "test:viewer": "node --test test/viewer/smoke.test.mjs",
+        "bench:reader": "node test/performance/reader.mjs"
     },
     "devDependencies": {
         "@types/node": "24.x",
