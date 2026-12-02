@@ -1,6 +1,7 @@
 /// <reference path="./globals.d.ts" />
 
-import { copyAsParagraph } from "./paragraphCopy.mjs";
+import { subscribe, vscodeApi } from "./extensionMessages.js";
+import { getSelectedParagraphText } from "./paragraphCopy.mjs";
 
 let copyMode = window.academicViewerConfiguration.copyMode ?? "paragraph";
 
@@ -95,7 +96,7 @@ function handleTextCopy(event: ClipboardEvent): void {
     }
     const selection = pdfSelection();
     if (selection) {
-        event.clipboardData.setData("text/plain", copyAsParagraph(selection));
+        event.clipboardData.setData("text/plain", getSelectedParagraphText(selection));
     }
 }
 
@@ -124,15 +125,15 @@ window.addEventListener("contextmenu", event => {
     }
 }, true);
 
-window.academicExtensionMessages.subscribe(message => {
+subscribe(message => {
     if (message.type === "selection.configure") {
         copyMode = message.copyMode;
     } else if (message.type === "selection.copyParagraph") {
         const selection = pdfSelection();
-        window.academicExtensionMessages.post({
+        vscodeApi.postMessage({
             type: "selection.paragraph",
             requestId: message.requestId,
-            text: selection ? copyAsParagraph(selection) : ""
+            text: selection ? getSelectedParagraphText(selection) : ""
         });
     }
 });

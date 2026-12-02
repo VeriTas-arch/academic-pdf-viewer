@@ -57,6 +57,18 @@ After sixty visits the GPU process measured 215–218 MiB for the control and 28
 
 In `main-v5.pdf` the twenty links led to three destination pages. Its revisit median stayed at 40 ms and its P95 was 44 / 43 ms before / after. The 80-page scan's revisit median was 11.5 / 11 ms and its P95 was 30 ms in both versions. Each version rendered three destinations in the paper trial and twenty in the scan trial.
 
+## Citation preview comparison on 2026-12-02
+
+The Windows VS Code 1.134.0 run compared the compiled webviews before and after the document-cache refactor. Each build opened each PDF twice. Every tab visited the same twenty links three times. The table gives the median time from pressing Control to a visible canvas or loaded image, across 40 first-round visits and 80 revisits per build and PDF.
+
+| Document | First round before | First round after | Revisits before | Revisits after |
+| --- | ---: | ---: | ---: | ---: |
+| 47-page paper | 18.0 ms | 16.6 ms | 16.1 ms | 4.1 ms |
+| 400-page text | 43.8 ms | 45.2 ms | 10.4 ms | 8.5 ms |
+| 80-page scan | 50.5 ms | 50.6 ms | 9.2 ms | 5.8 ms |
+
+The twenty paper links revisit three target pages even in the first round. A separate pass followed all 221 internal links in the paper and compared the destinations and excerpt text. Both builds produced identical results. Named-destination requests fell from 221 to 111 and full-page text preparations from 111 to 36.
+
 ## Cross-page navigation and reclamation
 
 In the 47-page paper, PDF.js executed 13,409 drawing operations on page 33 and 5,300 on page 40. Those pages contain 1,964 and 2,166 path-construction operations respectively. On these destinations the cost of drawing the vector figures usually exceeds the wait for drawing to start.
@@ -121,12 +133,12 @@ npm run compile
 python test/performance/make_fixtures.py
 npm run bench:reader -- "path/to/paper.pdf"
 npm run bench:reader -- --search "path/to/paper.pdf"
-npm run bench:reader -- --compare-preview "path/to/previous/citationPreview.js" "path/to/paper.pdf"
+npm run bench:reader -- --compare-preview "path/to/previous/assets" "path/to/paper.pdf"
 ```
 
 The paper defaults to `manual-tests/main-v5.pdf` when available. The generator builds a 400-page searchable text document and an 80-page image-only document with one distinct 150-dpi JPEG per page. Both have twenty clickable index entries distributed from page 2 to the last page. To use another installed desktop build, set `VSCODE_EXECUTABLE` to its executable. The default uses VS Code 1.134.0 from the extension test cache and downloads it when needed.
 
-The preview comparison takes a previously compiled preview module compatible with the current reader. For each PDF it opens four fresh tabs in one desktop window, in the order before, after, after, before. It installs each script in a temporary copy of the extension and checks which variant actually loaded. Per-visit timings, image surfaces, process memory, input hashes and script hashes are written to `tmp/reader-performance/preview-comparison.json`.
+For a preview comparison, supply a previous build's `assets` directory containing `academic` and `shared`. Each variant uses its own compiled webview modules and styles with the current extension host and bundled PDF.js. You can also pass a single compatible `citationPreview.js` to measure an entry-script change in isolation. For each PDF the runner opens four fresh tabs in one desktop window in the order before, after, after, before and verifies which variant loaded. It writes the comparison scope, per-visit timings, image surfaces, process memory, input hashes and entry-script hashes to `tmp/reader-performance/preview-comparison.json`.
 
 ## Measurements
 

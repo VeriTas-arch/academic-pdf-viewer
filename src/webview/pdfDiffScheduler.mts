@@ -18,6 +18,10 @@ export class PageComparisonScheduler {
         this.maximumQueuedPages = maximumQueuedPages;
     }
 
+    get currentGeneration(): number {
+        return this.generation;
+    }
+
     get activeCount(): number {
         return this.activeComparisons;
     }
@@ -38,12 +42,8 @@ export class PageComparisonScheduler {
     enqueue(pageNumber: number): void {
         this.queuedPages.delete(pageNumber);
         this.queuedPages.add(pageNumber);
-        while (this.queuedPages.size > this.maximumQueuedPages) {
-            const oldestPage = this.queuedPages.keys().next().value;
-            if (oldestPage === undefined) {
-                return;
-            }
-            this.queuedPages.delete(oldestPage);
+        if (this.queuedPages.size > this.maximumQueuedPages) {
+            this.queuedPages.delete(this.queuedPages.values().next().value!);
         }
     }
 
@@ -52,14 +52,8 @@ export class PageComparisonScheduler {
     }
 
     startNext(): ScheduledPageComparison | undefined {
-        if (this.atCapacity) {
-            return undefined;
-        }
         const pageNumber = this.queuedPages.values().next().value;
-        if (pageNumber === undefined) {
-            return undefined;
-        }
-        return this.startImmediately(pageNumber);
+        return pageNumber === undefined ? undefined : this.startImmediately(pageNumber);
     }
 
     startImmediately(pageNumber: number): ScheduledPageComparison | undefined {

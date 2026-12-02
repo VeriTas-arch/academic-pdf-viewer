@@ -2,9 +2,9 @@ import * as path from 'node:path';
 
 import * as vscode from 'vscode';
 
-import type { SyncTexForwardRequest, SyncTexInverseEvent } from '../shared/protocol';
+import type { AcademicPdfViewerApi } from '../extension';
+import type { SyncTexInverseEvent } from '../shared/protocol';
 import {
-    createLatestRequestTracker,
     querySyncTexForward,
     querySyncTexInverse,
     resolveSourceColumn,
@@ -15,26 +15,35 @@ import {
 
 export const SYNCTEX_FORWARD_FROM_CURSOR_COMMAND = 'academicPdfViewer.tex.synctexForwardFromCursor';
 
-interface SyncTexViewer {
-    readonly onDidRequestInverseSyncTex: vscode.Event<SyncTexInverseEvent>;
-    synctexForward(request: SyncTexForwardRequest): boolean;
-}
+class LatestSyncTexRequest {
+    private controller?: AbortController;
 
-interface SyncTexBridgeConfiguration {
-    executable: string;
-    pdfPath: string;
+    begin(): AbortSignal {
+        this.controller?.abort();
+        this.controller = new AbortController();
+        return this.controller.signal;
+    }
+
+    cancel(): void {
+        this.controller?.abort();
+        this.controller = undefined;
+    }
 }
 
 /** Registers the optional local SyncTeX command-line bridge. */
 export function registerSyncTexCliBridge(
     context: vscode.ExtensionContext,
-    viewer: SyncTexViewer,
+    viewer: AcademicPdfViewerApi['tex'],
     viewType: string,
     processRunner: SyncTexRunner = runSyncTexProcess,
 ): void {
     const output = vscode.window.createOutputChannel('Academic PDF Viewer SyncTeX');
-    const forwardRequests = createLatestRequestTracker();
-    const inverseRequests = createLatestRequestTracker();
+    const forwardRequests = new LatestSyncTexRequest();
+    const inverseRequests = new LatestSyncTexRequest();
+    const cancelRequests = (): void => {
+        forwardRequests.cancel();
+        inverseRequests.cancel();
+    };
     let disposed = false;
     const runner: SyncTexRunner = async request => {
         output.appendLine([request.executable, ...request.args].map(argument => JSON.stringify(argument)).join(' '));
@@ -57,15 +66,13 @@ export function registerSyncTexCliBridge(
         {
             dispose: () => {
                 disposed = true;
-                forwardRequests.cancel();
-                inverseRequests.cancel();
+                cancelRequests();
             },
         },
         output,
         vscode.workspace.onDidChangeConfiguration(event => {
             if (event.affectsConfiguration('academicPdfViewer.tex.bridge')) {
-                forwardRequests.cancel();
-                inverseRequests.cancel();
+                cancelRequests();
             }
         }),
         vscode.commands.registerCommand(SYNCTEX_FORWARD_FROM_CURSOR_COMMAND, async () => {
@@ -88,11 +95,12 @@ export function registerSyncTexCliBridge(
             }
             try {
                 const pdfUri = vscode.Uri.parse(event.pdfUri, true);
-                if (!isBridgeEnabled(pdfUri)) {
+                const configuration = enabledBridgeConfiguration(pdfUri);
+                if (!configuration) {
                     return;
                 }
                 const signal = inverseRequests.begin();
-                void inverseToSource(event, pdfUri, runner, output, signal).catch(error => {
+                void inverseToSource(event, pdfUri, configuration, runner, output, signal).catch(error => {
                     if (!signal.aborted) {
                         reportError(error);
                     }
@@ -105,7 +113,7 @@ export function registerSyncTexCliBridge(
 }
 
 async function forwardFromCursor(
-    viewer: SyncTexViewer,
+    viewer: AcademicPdfViewerApi['tex'],
     viewType: string,
     runner: SyncTexRunner,
     output: vscode.OutputChannel,
@@ -118,14 +126,15 @@ async function forwardFromCursor(
         throw new Error('Open a local .tex file and place the caret at the forward-search target.');
     }
     const sourceUri = editor.document.uri;
-    if (!isBridgeEnabled(sourceUri)) {
+    const configuration = enabledBridgeConfiguration(sourceUri);
+    if (!configuration) {
         throw new Error('Enable academicPdfViewer.tex.bridge.enabled to use the built-in SyncTeX bridge.');
     }
     ensureTrustedWorkspace();
 
-    const configuration = readBridgeConfiguration(sourceUri);
     const sourcePath = sourceUri.fsPath;
-    const pdfPath = resolvePdfPath(sourceUri, configuration.pdfPath);
+    const pdfPath = resolvePdfPath(sourceUri, configuration.get<string>('tex.bridge.pdfPath', '').trim());
+    const executable = syncTexExecutable(configuration);
     const pdfUri = vscode.Uri.file(pdfPath);
     const position = editor.selection.active;
     const pdfStat = await vscode.workspace.fs.stat(pdfUri);
@@ -138,7 +147,7 @@ async function forwardFromCursor(
 
     const result = await querySyncTexForward(
         runner,
-        configuration.executable,
+        executable,
         sourcePath,
         pdfPath,
         position.line + 1,
@@ -172,6 +181,7 @@ async function forwardFromCursor(
 async function inverseToSource(
     event: SyncTexInverseEvent,
     pdfUri: vscode.Uri,
+    configuration: vscode.WorkspaceConfiguration,
     runner: SyncTexRunner,
     output: vscode.OutputChannel,
     signal: AbortSignal,
@@ -181,11 +191,10 @@ async function inverseToSource(
         throw new Error(`The built-in SyncTeX bridge only supports local file URIs, not ${pdfUri.scheme}: URIs.`);
     }
 
-    const configuration = readBridgeConfiguration(pdfUri);
     const textHint = syncTexTextHint(event.context, event.offset);
     const result = await querySyncTexInverse(
         runner,
-        configuration.executable,
+        syncTexExecutable(configuration),
         pdfUri.fsPath,
         event.pageNumber,
         event.x,
@@ -230,18 +239,13 @@ async function inverseToSource(
     sourceEditor.revealRange(target, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
 }
 
-function isBridgeEnabled(resource: vscode.Uri): boolean {
-    return vscode.workspace
-        .getConfiguration('academicPdfViewer', resource)
-        .get<boolean>('tex.bridge.enabled', false);
+function enabledBridgeConfiguration(resource: vscode.Uri): vscode.WorkspaceConfiguration | undefined {
+    const configuration = vscode.workspace.getConfiguration('academicPdfViewer', resource);
+    return configuration.get<boolean>('tex.bridge.enabled', false) ? configuration : undefined;
 }
 
-function readBridgeConfiguration(resource: vscode.Uri): SyncTexBridgeConfiguration {
-    const configuration = vscode.workspace.getConfiguration('academicPdfViewer', resource);
-    return {
-        executable: configuration.get<string>('tex.bridge.executable', 'synctex').trim() || 'synctex',
-        pdfPath: configuration.get<string>('tex.bridge.pdfPath', '').trim(),
-    };
+function syncTexExecutable(configuration: vscode.WorkspaceConfiguration): string {
+    return configuration.get<string>('tex.bridge.executable', 'synctex').trim() || 'synctex';
 }
 
 function resolvePdfPath(sourceUri: vscode.Uri, configuredPath: string): string {

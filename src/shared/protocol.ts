@@ -1,3 +1,4 @@
+export const MAX_PDF_BYTES = 512 * 1024 * 1024;
 export const PDF_RANGE_CHUNK_BYTES = 64 * 1024;
 export const PDF_RANGE_FRAME_BYTES = 512 * 1024;
 export const PDF_RANGE_CONCURRENCY = 4;
@@ -9,63 +10,62 @@ type DiffScanStatus = {
     status: 'noPrevious' | 'noNext' | 'idle';
 };
 
+export interface DiffScanRequest {
+    sessionId: number;
+    requestId: number;
+    direction: DiffNavigationDirection;
+    startPage: number;
+}
+
+export interface DiffScrollAnchor {
+    pageNumber: number;
+    pageRatio: number;
+    documentRatio: number;
+}
+
+interface DiffNavigationResult {
+    sessionId: number;
+    requestId: number;
+    pageNumber: number;
+    index: number;
+    changes: PdfDiffChange[];
+}
+
 export type ExtensionToWebviewMessage =
     | { type: 'selection.copyParagraph'; requestId: number }
     | { type: 'selection.configure'; copyMode: CopyMode }
     | { type: 'navigation.back' }
     | { type: 'navigation.forward' }
-    | {
-        type: 'synctex.forward';
-        requestId: string;
-        loadId: number;
-        pageNumber: number;
-        x: number;
-        y: number;
-        targetBox?: SyncTexTargetBox;
-    }
+    | ({ type: 'synctex.forward'; requestId: string; loadId: number } & SyncTexForwardLocation)
     | { type: 'synctex.forwardCancel'; requestId: string; loadId: number }
     | { type: 'synctex.configure'; mode: SyncTexMode }
     | { type: 'navigation.configure'; defaultAltShortcuts: boolean; mouseButtonsEnabled: boolean; mouseButtonMapping: MouseButtonMapping }
     | { type: 'sidebar.configure'; defaultSidebar: SidebarView }
-    | { type: 'document.load'; loadId: number; data: ArrayBuffer; isEmptyRevision: boolean; fingerprint: string; preserveView: boolean; filename: string }
+    | { type: 'document.load'; loadId: number; data: ArrayBuffer; isMissingRevision: boolean; fingerprint: string; preserveView: boolean; filename: string }
     | { type: 'document.loadRange'; loadId: number; size: number; data: ArrayBuffer; fingerprint: string; preserveView: boolean; filename: string }
     | { type: 'document.rangeData'; loadId: number; requestId: number; data: ArrayBuffer }
     | { type: 'document.rangeError'; loadId: number }
     | { type: 'document.loadError'; loadId: number }
     | { type: 'diff.setEnabled'; enabled: false; sessionId: number }
     | { type: 'diff.setEnabled'; enabled: true; sessionId: number; role: 'original'; allPagesChanged: boolean }
-    | { type: 'diff.setEnabled'; enabled: true; sessionId: number; role: 'modified'; modifiedIsEmptyRevision: true }
+    | { type: 'diff.setEnabled'; enabled: true; sessionId: number; role: 'modified'; modifiedIsMissingRevision: true }
     | {
         type: 'diff.setEnabled';
         enabled: true;
         sessionId: number;
         role: 'modified';
         originalData: ArrayBuffer;
-        originalIsEmptyRevision: boolean;
-        modifiedIsEmptyRevision: false;
+        originalIsMissingRevision: boolean;
+        modifiedIsMissingRevision: false;
     }
     | { type: 'diff.applyPage'; sessionId: number; pageNumber: number; changes: PdfDiffChange[] }
     | { type: 'diff.setRemovedPageRange'; sessionId: number; fromPage: number; toPage: number }
-    | { type: 'diff.applyScroll'; loadId: number; pageNumber: number; pageRatio: number; documentRatio: number }
+    | ({ type: 'diff.applyScroll'; loadId: number } & DiffScrollAnchor)
     | { type: 'diff.alignmentSource'; loadId: number; data: ArrayBuffer }
     | { type: 'diff.navigate'; sessionId: number; direction: DiffNavigationDirection }
     | DiffScanStatus
-    | {
-        type: 'diff.scanForChange';
-        sessionId: number;
-        requestId: number;
-        role: DiffRole;
-        direction: DiffNavigationDirection;
-        startPage: number;
-    }
-    | {
-        type: 'diff.revealChange';
-        sessionId: number;
-        requestId: number;
-        pageNumber: number;
-        index: number;
-        changes: PdfDiffChange[];
-    }
+    | ({ type: 'diff.scanForChange' } & DiffScanRequest)
+    | ({ type: 'diff.revealChange' } & DiffNavigationResult)
     | {
         type: 'linkPreview.configure';
         enabled: boolean;
@@ -78,6 +78,8 @@ export interface PdfDiffRegion {
     width: number;
     height: number;
 }
+
+export type ExtensionMessage<T extends ExtensionToWebviewMessage['type']> = Extract<ExtensionToWebviewMessage, { type: T }>;
 
 export interface PdfDiffChange {
     regions: PdfDiffRegion[];
@@ -102,7 +104,7 @@ export const MIN_LINK_PREVIEW_RESOLUTION_SCALE = 1;
 export const MAX_LINK_PREVIEW_RESOLUTION_SCALE = 4;
 
 export function normalizeLinkPreviewResolutionScale(value: unknown): number {
-    if (value === 0 || typeof value !== 'number' || !Number.isFinite(value)) {
+    if (value === 0 || !isFiniteNumber(value)) {
         return DEFAULT_LINK_PREVIEW_RESOLUTION_SCALE;
     }
     return Math.min(
@@ -118,6 +120,19 @@ export type SidebarView = 'pages' | 'outline' | 'attachments' | 'layers';
 export type SyncTexMode = 'off' | 'doubleclick' | 'rightclick';
 export type SyncTexTrigger = 'doubleClick' | 'rightClick';
 
+export interface ReaderOptions {
+    copyMode: CopyMode;
+    diffRole?: DiffRole;
+    diffLabel?: string;
+    linkPreviewEnabled: boolean;
+    linkPreviewResolutionScale: number;
+    defaultAltShortcuts: boolean;
+    mouseNavigationEnabled: boolean;
+    mouseButtonMapping: MouseButtonMapping;
+    defaultSidebar: SidebarView;
+    syncTexMode: SyncTexMode;
+}
+
 export interface SyncTexTargetBox {
     x: number;
     y: number;
@@ -125,29 +140,34 @@ export interface SyncTexTargetBox {
     height: number;
 }
 
-export interface SyncTexForwardRequest {
-    type: 'synctex.forward';
-    pdfUri: string;
+export interface SyncTexPosition {
     pageNumber: number;
     x: number;
     y: number;
+}
+
+export interface SyncTexForwardLocation extends SyncTexPosition {
     targetBox?: SyncTexTargetBox;
 }
 
-export interface SyncTexInverseEvent {
+export interface SyncTexForwardRequest extends SyncTexForwardLocation {
+    type: 'synctex.forward';
+    pdfUri: string;
+}
+
+export interface SyncTexTextHint {
+    context: string;
+    offset: number;
+}
+
+export interface SyncTexInverseEvent extends SyncTexPosition, Partial<SyncTexTextHint> {
     type: 'synctex.inverse';
     pdfUri: string;
-    pageNumber: number;
-    x: number;
-    y: number;
     trigger: SyncTexTrigger;
-    context?: string;
-    offset?: number;
 }
 
 export type WebviewToExtensionMessage =
     | { type: 'selection.paragraph'; requestId: number; text: string }
-    | { type: 'navigation.request'; direction: NavigationDirection }
     | { type: 'navigation.keyUp'; direction: NavigationDirection }
     | Omit<SyncTexInverseEvent, 'pdfUri'>
     | { type: 'synctex.inverseClear' }
@@ -161,7 +181,7 @@ export type WebviewToExtensionMessage =
     | { type: 'workbench.quickOpen' }
     | { type: 'workbench.showCommands' }
     | { type: 'webview.ready' }
-    | { type: 'webview.documentReady' }
+    | { type: 'webview.requestDocument' }
     | { type: 'document.rangeRequest'; loadId: number; requestId: number; begin: number; length: number }
     | { type: 'document.rangeClose'; loadId: number }
     | { type: 'diff.pageResult'; sessionId: number; pageNumber: number; originalChanges: PdfDiffChange[] }
@@ -170,26 +190,103 @@ export type WebviewToExtensionMessage =
     | { type: 'diff.focus'; loadId: number }
     | { type: 'diff.requestAlignment'; loadId: number }
     | { type: 'diff.removedPageRange'; sessionId: number; fromPage: number; toPage: number }
-    | {
-        type: 'diff.navigationRequest';
-        sessionId: number;
-        requestId: number;
-        role: DiffRole;
-        direction: DiffNavigationDirection;
-        startPage: number;
-    }
-    | {
-        type: 'diff.navigationResult';
-        sessionId: number;
-        requestId: number;
-        role: DiffRole;
-        pageNumber: number;
-        index: number;
-        changes: PdfDiffChange[];
-    }
-    | { type: 'diff.scroll'; loadId: number; pageNumber: number; pageRatio: number; documentRatio: number };
+    | ({ type: 'diff.navigationRequest' } & DiffScanRequest)
+    | ({ type: 'diff.navigationResult' } & DiffNavigationResult)
+    | ({ type: 'diff.scroll'; loadId: number } & DiffScrollAnchor);
 
-const maximumDiffRegionsPerPage = 200;
+export const maximumRegionsPerPage = 200;
+const maximumMessageStringLength = 8 * 1024;
+
+export function isExtensionToWebviewMessage(value: unknown): value is ExtensionToWebviewMessage {
+    if (!isRecord(value) || typeof value.type !== 'string') {
+        return false;
+    }
+
+    switch (value.type) {
+        case 'selection.copyParagraph':
+            return isPositiveInteger(value.requestId);
+        case 'selection.configure':
+            return value.copyMode === 'original' || value.copyMode === 'paragraph';
+        case 'navigation.back':
+        case 'navigation.forward':
+            return true;
+        case 'navigation.configure':
+            return typeof value.defaultAltShortcuts === 'boolean' && typeof value.mouseButtonsEnabled === 'boolean'
+                && (value.mouseButtonMapping === 'standard' || value.mouseButtonMapping === 'swapped');
+        case 'sidebar.configure':
+            return isSidebarView(value.defaultSidebar);
+        case 'synctex.configure':
+            return value.mode === 'off' || value.mode === 'doubleclick' || value.mode === 'rightclick';
+        case 'synctex.forward':
+            return hasSyncTexRequestId(value)
+                && isSyncTexPosition(value)
+                && isSyncTexTargetBox(value.targetBox);
+        case 'synctex.forwardCancel':
+            return hasSyncTexRequestId(value);
+        case 'document.load':
+            return hasDocumentHeader(value)
+                && typeof value.isMissingRevision === 'boolean'
+                && isPdfData(value.data, value.isMissingRevision);
+        case 'document.loadRange':
+            return hasDocumentHeader(value)
+                && isPositiveInteger(value.size) && value.size <= MAX_PDF_BYTES
+                && value.data instanceof ArrayBuffer && value.data.byteLength > 0
+                && value.data.byteLength === Math.min(value.size, PDF_RANGE_CHUNK_BYTES);
+        case 'document.rangeData':
+            return isPositiveInteger(value.loadId) && isPositiveInteger(value.requestId)
+                && value.data instanceof ArrayBuffer && value.data.byteLength > 0
+                && value.data.byteLength <= PDF_RANGE_FRAME_BYTES;
+        case 'document.rangeError':
+        case 'document.loadError':
+            return isPositiveInteger(value.loadId);
+        case 'diff.setEnabled':
+            return isDiffSetEnabledMessage(value);
+        case 'diff.applyPage':
+            return isPositiveInteger(value.sessionId)
+                && isPositiveInteger(value.pageNumber)
+                && isPdfDiffChanges(value.changes);
+        case 'diff.setRemovedPageRange':
+            return isDiffPageRange(value);
+        case 'diff.applyScroll':
+            return isDiffScroll(value);
+        case 'diff.alignmentSource':
+            return isPositiveInteger(value.loadId) && value.data instanceof ArrayBuffer
+                && value.data.byteLength <= MAX_PDF_BYTES;
+        case 'diff.navigate':
+            return isPositiveInteger(value.sessionId)
+                && isDiffNavigationDirection(value.direction);
+        case 'diff.scanStatus':
+            return isDiffScanStatus(value);
+        case 'diff.scanForChange':
+            return isDiffScanRequest(value);
+        case 'diff.revealChange':
+            return isDiffNavigationResult(value);
+        case 'linkPreview.configure':
+            return typeof value.enabled === 'boolean'
+                && isFiniteNumber(value.resolutionScale);
+        default:
+            return false;
+    }
+}
+
+function isDiffSetEnabledMessage(value: Record<string, unknown>): boolean {
+    if (typeof value.enabled !== 'boolean' || !isPositiveInteger(value.sessionId)) {
+        return false;
+    }
+    if (!value.enabled) {
+        return true;
+    }
+    if (value.role === 'original') {
+        return typeof value.allPagesChanged === 'boolean';
+    }
+    if (value.role !== 'modified' || typeof value.modifiedIsMissingRevision !== 'boolean') {
+        return false;
+    }
+    return value.modifiedIsMissingRevision || (
+        typeof value.originalIsMissingRevision === 'boolean'
+        && isPdfData(value.originalData, value.originalIsMissingRevision)
+    );
+}
 
 export function isWebviewToExtensionMessage(value: unknown): value is WebviewToExtensionMessage {
     if (!isRecord(value) || typeof value.type !== 'string') {
@@ -199,26 +296,22 @@ export function isWebviewToExtensionMessage(value: unknown): value is WebviewToE
     switch (value.type) {
         case 'selection.paragraph':
             return isPositiveInteger(value.requestId) && typeof value.text === 'string';
-        case 'navigation.request':
         case 'navigation.keyUp':
             return value.direction === 'back' || value.direction === 'forward';
         case 'synctex.inverse':
-            return isPositiveInteger(value.pageNumber)
-                && isFiniteCoordinate(value.x)
-                && isFiniteCoordinate(value.y)
+            return isSyncTexPosition(value)
                 && (value.trigger === 'doubleClick' || value.trigger === 'rightClick')
                 && isSyncTexTextHint(value);
         case 'synctex.inverseClear':
             return true;
         case 'synctex.forwardResult':
-            return isSyncTexRequestId(value.requestId)
-                && isPositiveInteger(value.loadId)
+            return hasSyncTexRequestId(value)
                 && (value.status === 'applied' || value.status === 'rejected');
         case 'workbench.openFile':
         case 'workbench.quickOpen':
         case 'workbench.showCommands':
         case 'webview.ready':
-        case 'webview.documentReady':
+        case 'webview.requestDocument':
             return true;
         case 'diff.focus':
         case 'diff.requestAlignment':
@@ -226,7 +319,7 @@ export function isWebviewToExtensionMessage(value: unknown): value is WebviewToE
             return isPositiveInteger(value.loadId);
         case 'document.rangeRequest':
             return isPositiveInteger(value.loadId) && isPositiveInteger(value.requestId)
-                && typeof value.begin === 'number' && Number.isSafeInteger(value.begin) && value.begin >= 0
+                && isNonNegativeInteger(value.begin)
                 && isPositiveInteger(value.length) && value.length <= PDF_RANGE_FRAME_BYTES;
         case 'diff.pageResult':
             return isPositiveInteger(value.sessionId)
@@ -235,34 +328,15 @@ export function isWebviewToExtensionMessage(value: unknown): value is WebviewToE
         case 'diff.failed':
             return isPositiveInteger(value.sessionId);
         case 'diff.scanStatus':
-            return isPositiveInteger(value.sessionId) && isPositiveInteger(value.requestId)
-                && (value.status === 'noPrevious' || value.status === 'noNext' || value.status === 'idle');
+            return isDiffScanStatus(value);
         case 'diff.removedPageRange':
-            return isPositiveInteger(value.sessionId)
-                && isPositiveInteger(value.fromPage)
-                && isPositiveInteger(value.toPage)
-                && value.fromPage <= value.toPage;
+            return isDiffPageRange(value);
         case 'diff.navigationRequest':
-            return isPositiveInteger(value.sessionId)
-                && isPositiveInteger(value.requestId)
-                && isDiffRole(value.role)
-                && isDiffNavigationDirection(value.direction)
-                && isPositiveInteger(value.startPage);
+            return isDiffScanRequest(value);
         case 'diff.navigationResult':
-            return isPositiveInteger(value.sessionId)
-                && isPositiveInteger(value.requestId)
-                && isDiffRole(value.role)
-                && isPositiveInteger(value.pageNumber)
-                && typeof value.index === 'number'
-                && Number.isSafeInteger(value.index)
-                && value.index >= 0
-                && isPdfDiffChanges(value.changes)
-                && value.changes.length > value.index;
+            return isDiffNavigationResult(value);
         case 'diff.scroll':
-            return isPositiveInteger(value.loadId)
-                && isPositiveInteger(value.pageNumber)
-                && isNormalizedNumber(value.pageRatio)
-                && isNormalizedNumber(value.documentRatio);
+            return isDiffScroll(value);
         default:
             return false;
     }
@@ -275,10 +349,12 @@ export function isSyncTexForwardRequest(value: unknown): value is SyncTexForward
     return value.type === 'synctex.forward'
         && typeof value.pdfUri === 'string'
         && value.pdfUri.length > 0
-        && isPositiveInteger(value.pageNumber)
-        && isFiniteCoordinate(value.x)
-        && isFiniteCoordinate(value.y)
+        && isSyncTexPosition(value)
         && isSyncTexTargetBox(value.targetBox);
+}
+
+function isSyncTexPosition(value: Record<string, unknown>): boolean {
+    return isPositiveInteger(value.pageNumber) && isFiniteNumber(value.x) && isFiniteNumber(value.y);
 }
 
 function isSyncTexTargetBox(value: unknown): value is SyncTexTargetBox | undefined {
@@ -286,11 +362,11 @@ function isSyncTexTargetBox(value: unknown): value is SyncTexTargetBox | undefin
         return true;
     }
     return isRecord(value)
-        && isFiniteCoordinate(value.x)
-        && isFiniteCoordinate(value.y)
-        && isFiniteCoordinate(value.width)
+        && isFiniteNumber(value.x)
+        && isFiniteNumber(value.y)
+        && isFiniteNumber(value.width)
         && value.width > 0
-        && isFiniteCoordinate(value.height)
+        && isFiniteNumber(value.height)
         && value.height > 0;
 }
 
@@ -300,8 +376,12 @@ function isPositiveInteger(value: unknown): value is number {
         && value >= 1;
 }
 
-function isSyncTexRequestId(value: unknown): value is string {
-    return typeof value === 'string' && value.length > 0 && value.length <= 64;
+function isNonNegativeInteger(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function hasSyncTexRequestId({ requestId, loadId }: Record<string, unknown>): boolean {
+    return typeof requestId === 'string' && requestId.length > 0 && requestId.length <= 64 && isPositiveInteger(loadId);
 }
 
 function isSyncTexTextHint(value: Record<string, unknown>): boolean {
@@ -312,18 +392,70 @@ function isSyncTexTextHint(value: Record<string, unknown>): boolean {
         && value.context.length > 0
         && value.context.length <= 256
         && !/[\0\r\n]/.test(value.context)
-        && typeof value.offset === 'number'
-        && Number.isSafeInteger(value.offset)
-        && value.offset >= 0
+        && isNonNegativeInteger(value.offset)
         && value.offset <= value.context.length;
-}
-
-function isDiffRole(value: unknown): value is DiffRole {
-    return value === 'original' || value === 'modified';
 }
 
 function isDiffNavigationDirection(value: unknown): value is DiffNavigationDirection {
     return value === 'next' || value === 'previous';
+}
+
+function isDiffScanStatus(value: Record<string, unknown>): boolean {
+    return isPositiveInteger(value.sessionId) && isPositiveInteger(value.requestId)
+        && (value.status === 'noPrevious' || value.status === 'noNext' || value.status === 'idle');
+}
+
+function isDiffPageRange(value: Record<string, unknown>): boolean {
+    return isPositiveInteger(value.sessionId)
+        && isPositiveInteger(value.fromPage)
+        && isPositiveInteger(value.toPage)
+        && value.fromPage <= value.toPage;
+}
+
+function isDiffScanRequest(value: Record<string, unknown>): boolean {
+    return isPositiveInteger(value.sessionId)
+        && isPositiveInteger(value.requestId)
+        && isDiffNavigationDirection(value.direction)
+        && isPositiveInteger(value.startPage);
+}
+
+function isDiffNavigationResult(value: Record<string, unknown>): boolean {
+    return isPositiveInteger(value.sessionId)
+        && isPositiveInteger(value.requestId)
+        && isPositiveInteger(value.pageNumber)
+        && isNonNegativeInteger(value.index)
+        && isPdfDiffChanges(value.changes)
+        && value.changes.length > value.index;
+}
+
+function isDiffScroll(value: Record<string, unknown>): boolean {
+    return isPositiveInteger(value.loadId)
+        && isPositiveInteger(value.pageNumber)
+        && isNormalizedNumber(value.pageRatio)
+        && isNormalizedNumber(value.documentRatio);
+}
+
+function hasDocumentHeader(value: Record<string, unknown>): boolean {
+    return isPositiveInteger(value.loadId)
+        && isBoundedNonEmptyString(value.fingerprint)
+        && isBoundedNonEmptyString(value.filename)
+        && typeof value.preserveView === 'boolean';
+}
+
+function isPdfData(value: unknown, isMissingRevision: boolean): value is ArrayBuffer {
+    return value instanceof ArrayBuffer
+        && value.byteLength <= MAX_PDF_BYTES
+        && (!isMissingRevision || value.byteLength === 0);
+}
+
+function isBoundedNonEmptyString(value: unknown): value is string {
+    return typeof value === 'string'
+        && value.length > 0
+        && value.length <= maximumMessageStringLength;
+}
+
+export function isSidebarView(value: unknown): value is SidebarView {
+    return value === 'pages' || value === 'outline' || value === 'attachments' || value === 'layers';
 }
 
 function isPdfDiffRegion(value: unknown): value is PdfDiffRegion {
@@ -339,7 +471,7 @@ function isPdfDiffRegion(value: unknown): value is PdfDiffRegion {
 }
 
 function isPdfDiffChanges(value: unknown): value is PdfDiffChange[] {
-    if (!Array.isArray(value) || value.length > maximumDiffRegionsPerPage) {
+    if (!Array.isArray(value) || value.length > maximumRegionsPerPage) {
         return false;
     }
 
@@ -349,7 +481,7 @@ function isPdfDiffChanges(value: unknown): value is PdfDiffChange[] {
             return false;
         }
         regionCount += change.regions.length;
-        if (regionCount > maximumDiffRegionsPerPage) {
+        if (regionCount > maximumRegionsPerPage) {
             return false;
         }
         for (const region of change.regions) {
@@ -362,13 +494,10 @@ function isPdfDiffChanges(value: unknown): value is PdfDiffChange[] {
 }
 
 function isNormalizedNumber(value: unknown): value is number {
-    return typeof value === 'number'
-        && Number.isFinite(value)
-        && value >= 0
-        && value <= 1;
+    return isFiniteNumber(value) && value >= 0 && value <= 1;
 }
 
-function isFiniteCoordinate(value: unknown): value is number {
+function isFiniteNumber(value: unknown): value is number {
     return typeof value === 'number' && Number.isFinite(value);
 }
 

@@ -1,3 +1,5 @@
+import { getOrLoadRecentEntry } from "./recentEntries.mjs";
+const lookaheadPages = 12;
 // Positive entries are paired physical pages. An unpaired page stores the
 // negative of the nearest following counterpart (or the final page for a tail).
 export class PageAlignment {
@@ -34,13 +36,8 @@ export class PageAlignment {
         return this.pages[side][page];
     }
     signature(side, page) {
-        const cache = this.signatures[side];
-        let value = cache.get(page);
-        if (!value) {
-            value = this.read(side, page);
-            cache.set(page, value);
-        }
-        return value;
+        // Keep the current lookahead and recent probes for a large insertion or deletion.
+        return getOrLoadRecentEntry(this.signatures[side], page, 2 * lookaheadPages, () => this.read(side, page));
     }
     async advance() {
         const old = this.pages.original.length;
@@ -51,8 +48,7 @@ export class PageAlignment {
         const newKeys = [];
         // Read just the current pair in unchanged stretches. At a mismatch,
         // look for the first common anchor among the next few pages on each side.
-        const window = 12;
-        for (let i = 0; !this.stopped && i < Math.min(window, Math.max(oldLeft, newLeft)); i++) {
+        for (let i = 0; !this.stopped && i < Math.min(lookaheadPages, Math.max(oldLeft, newLeft)); i++) {
             const [a, b] = await Promise.all([
                 i < oldLeft ? this.signature("original", old + i) : undefined,
                 i < newLeft ? this.signature("modified", next + i) : undefined
@@ -80,7 +76,7 @@ export class PageAlignment {
             // A single long insertion/deletion can exceed the local window.
             // Verify the offset implied by the remaining lengths before using it.
             const delta = newLeft - oldLeft;
-            if (Math.abs(delta) >= window && oldLeft && newLeft) {
+            if (Math.abs(delta) >= lookaheadPages && oldLeft && newLeft) {
                 const shifted = delta > 0 ? await this.signature("modified", next + delta)
                     : await this.signature("original", old - delta);
                 if (shifted === (delta > 0 ? oldKeys[0] : newKeys[0])) {

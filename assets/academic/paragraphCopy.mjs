@@ -1,30 +1,40 @@
-import { findMarginNumbers } from "./marginNumbers.mjs";
+import { findMarginNumbers, hasPotentialMarginNumbers, marginNumberCandidate } from "./marginNumbers.mjs";
 function selectedText(range, { span, text }) {
-    if (!span.contains(range.startContainer) && !span.contains(range.endContainer)) {
+    const hasStart = span.contains(range.startContainer);
+    const hasEnd = span.contains(range.endContainer);
+    if (hasStart && hasEnd) {
+        return range.toString();
+    }
+    if (!hasStart && !hasEnd) {
         return text;
     }
     const part = range.cloneRange();
-    if (!span.contains(range.startContainer)) {
+    if (!hasStart) {
         part.setStart(span, 0);
     }
-    if (!span.contains(range.endContainer)) {
+    if (!hasEnd) {
         part.setEnd(span, span.childNodes.length);
     }
     return part.toString();
 }
 function selectedLines(layer, range) {
-    const runs = Array.from(layer.querySelectorAll("span[dir]"), span => ({
+    const spans = [...layer.querySelectorAll("span[dir]")];
+    const selected = spans.filter(span => range.intersectsNode(span));
+    // Only a selected standalone number can require the rest of the page to identify margin labels.
+    const checkMargins = selected.some(span => marginNumberCandidate.test(span.textContent))
+        && hasPotentialMarginNumbers(spans, span => span.textContent);
+    const runs = (checkMargins ? spans : selected).map(span => ({
         span, text: span.textContent, rect: span.getBoundingClientRect()
     }));
-    const margins = findMarginNumbers(runs);
+    const margins = checkMargins ? findMarginNumbers(runs) : undefined;
     const element = layer.closest(".page");
     const number = Number(element?.dataset.pageNumber);
     const page = {
-        number, label: element?.dataset.pageLabel ?? String(number), bounds: layer.getBoundingClientRect(), runs
+        number, label: element?.dataset.pageLabel ?? String(number), bounds: layer.getBoundingClientRect(), spans
     };
     const lines = [];
     for (const run of runs) {
-        if (margins.has(run) || !range.intersectsNode(run.span)) {
+        if (margins && (margins.has(run) || !range.intersectsNode(run.span))) {
             continue;
         }
         const text = selectedText(range, run);
@@ -99,7 +109,7 @@ function joinLines(lines) {
                 const suffix = following.match(/^\p{Ll}\p{L}*/u)?.[0];
                 if (prefix && suffix) {
                     // A printed hyphen alone cannot distinguish a wrapped word from a compound.
-                    const vocabulary = line.page.vocabulary ??= new Set(line.page.runs.flatMap(run => run.text.toLowerCase().replaceAll("\u2010", "-")
+                    const vocabulary = line.page.vocabulary ??= new Set(line.page.spans.flatMap(span => span.textContent.toLowerCase().replaceAll("\u2010", "-")
                         .match(/\p{L}+(?:-\p{L}+)*/gu) ?? []));
                     if (vocabulary.has((prefix + suffix).toLowerCase()) && !vocabulary.has((prefix + "-" + suffix).toLowerCase())) {
                         text = text.slice(0, -1);
@@ -115,7 +125,7 @@ function joinLines(lines) {
     }
     return output.join("");
 }
-export function copyAsParagraph(selection) {
+export function getSelectedParagraphText(selection) {
     const range = selection.getRangeAt(0);
     const layers = [...document.querySelectorAll("#viewer .textLayer")].filter(layer => range.intersectsNode(layer));
     // Keep native reading order for vertical, rotated or right-to-left text.

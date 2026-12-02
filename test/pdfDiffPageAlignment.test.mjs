@@ -43,3 +43,15 @@ test("trailing removals are available when only the last modified page is reques
     assert.deepEqual(removed, [[3, 4]]);
     assert.equal(await alignment.resolve("original", 4), -2);
 });
+
+test("retrying alignment reads only the signature that failed", async () => {
+    const reads = [];
+    const alignment = new PageAlignment({ original: 1, modified: 1 }, async side => {
+        reads.push(side);
+        if (side === "modified" && reads.length === 2) throw new Error("page read failed");
+        return "same page";
+    }, () => {});
+    await assert.rejects(alignment.resolve("original", 1), /page read failed/);
+    assert.equal(await alignment.resolve("original", 1), 1);
+    assert.deepEqual(reads, ["original", "modified", "modified"]);
+});

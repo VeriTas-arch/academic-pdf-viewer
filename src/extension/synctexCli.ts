@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import * as path from 'node:path';
 
-import type { SyncTexTargetBox } from '../shared/protocol';
+import type { SyncTexForwardLocation, SyncTexTargetBox, SyncTexTextHint } from '../shared/protocol';
 
 const SYNCTEX_TIMEOUT_MS = 10_000;
 const SYNCTEX_MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -20,18 +20,6 @@ export interface SyncTexRunResult {
 
 export type SyncTexRunner = (request: SyncTexRunRequest) => Promise<SyncTexRunResult>;
 
-export interface SyncTexTextHint {
-    context: string;
-    offset: number;
-}
-
-export interface SyncTexForwardResult {
-    pageNumber: number;
-    x: number;
-    y: number;
-    targetBox?: SyncTexTargetBox;
-}
-
 export interface SyncTexInverseResult {
     input: string;
     line: number;
@@ -42,26 +30,6 @@ export type SourceColumnResolution = {
     column: number | undefined;
     method: 'synctex' | 'hint' | 'line';
 };
-
-export interface LatestRequestTracker {
-    begin(): AbortSignal;
-    cancel(): void;
-}
-
-export function createLatestRequestTracker(): LatestRequestTracker {
-    let controller: AbortController | undefined;
-    return {
-        begin: () => {
-            controller?.abort();
-            controller = new AbortController();
-            return controller.signal;
-        },
-        cancel: () => {
-            controller?.abort();
-            controller = undefined;
-        },
-    };
-}
 
 export const runSyncTexProcess: SyncTexRunner = request => new Promise((resolve, reject) => {
     execFile(
@@ -77,14 +45,10 @@ export const runSyncTexProcess: SyncTexRunner = request => new Promise((resolve,
         },
         (error, stdout, stderr) => {
             if (error) {
-                if (request.signal?.aborted) {
-                    reject(error);
-                    return;
-                }
-                reject(new Error(stderr.trim() || stdout.trim() || error.message));
-                return;
+                reject(request.signal?.aborted ? error : new Error(stderr.trim() || stdout.trim() || error.message));
+            } else {
+                resolve({ stdout, stderr });
             }
-            resolve({ stdout, stderr });
         },
     );
 });
@@ -97,14 +61,9 @@ export async function querySyncTexForward(
     line: number,
     column: number,
     signal?: AbortSignal,
-): Promise<SyncTexForwardResult> {
-    const result = await runner({
-        executable,
-        args: ['view', '-i', `${line}:${column}:${sourcePath}`, '-o', pdfPath],
-        cwd: path.dirname(sourcePath),
-        ...(signal ? { signal } : {}),
-    });
-    const fields = parseSyncTexFields(result.stdout);
+): Promise<SyncTexForwardLocation> {
+    const args = ['view', '-i', `${line}:${column}:${sourcePath}`, '-o', pdfPath];
+    const fields = await querySyncTexFields(runner, executable, args, sourcePath, signal);
     const pageNumber = finiteField(fields, 'Page');
     const x = finiteField(fields, 'x');
     const y = finiteField(fields, 'y');
@@ -135,13 +94,7 @@ export async function querySyncTexInverse(
     if (textHint) {
         args.push('-h', `${textHint.offset}:${textHint.context}`);
     }
-    const result = await runner({
-        executable,
-        args,
-        cwd: path.dirname(pdfPath),
-        ...(signal ? { signal } : {}),
-    });
-    const fields = parseSyncTexFields(result.stdout);
+    const fields = await querySyncTexFields(runner, executable, args, pdfPath, signal);
     const input = fields.get('Input');
     const line = finiteField(fields, 'Line');
     const column = finiteField(fields, 'Column');
@@ -181,9 +134,12 @@ export function resolveSourceColumn(
     return { column: undefined, method: 'line' };
 }
 
-function parseSyncTexFields(output: string): Map<string, string> {
+async function querySyncTexFields(
+    runner: SyncTexRunner, executable: string, args: string[], inputPath: string, signal?: AbortSignal,
+): Promise<Map<string, string>> {
+    const { stdout } = await runner({ executable, args, cwd: path.dirname(inputPath), ...(signal ? { signal } : {}) });
     const fields = new Map<string, string>();
-    for (const line of output.split(/\r?\n/)) {
+    for (const line of stdout.split(/\r?\n/)) {
         const separator = line.indexOf(':');
         if (separator > 0) {
             const key = line.slice(0, separator);
@@ -195,12 +151,13 @@ function parseSyncTexFields(output: string): Map<string, string> {
     return fields;
 }
 
-function finiteField(fields: Map<string, string>, key: string): number {
+function numericField(fields: Map<string, string>, key: string): number {
     const field = fields.get(key);
-    if (field === undefined || field.length === 0) {
-        throw new Error(`SyncTeX did not return a valid ${key} field.`);
-    }
-    const value = Number(field);
+    return field ? Number(field) : NaN;
+}
+
+function finiteField(fields: Map<string, string>, key: string): number {
+    const value = numericField(fields, key);
     if (!Number.isFinite(value)) {
         throw new Error(`SyncTeX did not return a valid ${key} field.`);
     }
@@ -208,18 +165,10 @@ function finiteField(fields: Map<string, string>, key: string): number {
 }
 
 function readSyncTexTargetBox(fields: Map<string, string>): SyncTexTargetBox | undefined {
-    const xField = fields.get('h');
-    const bottomField = fields.get('v');
-    const widthField = fields.get('W');
-    const heightField = fields.get('H');
-    if (!xField || !bottomField || !widthField || !heightField) {
-        return undefined;
-    }
-    const x = Number(xField);
-    const bottom = Number(bottomField);
-    const width = Number(widthField);
-    const height = Number(heightField);
-    const y = bottom - height;
+    const x = numericField(fields, 'h');
+    const width = numericField(fields, 'W');
+    const height = numericField(fields, 'H');
+    const y = numericField(fields, 'v') - height;
     if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
         return undefined;
     }

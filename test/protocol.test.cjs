@@ -1,13 +1,9 @@
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { join } = require('node:path');
 const test = require('node:test');
-const { runInNewContext } = require('node:vm');
 
-const { PDF_RANGE_FRAME_BYTES, isSyncTexForwardRequest, isWebviewToExtensionMessage } = require('../src/shared/protocol.ts');
-const sandbox = { window: {}, ArrayBuffer };
-runInNewContext(readFileSync(join(__dirname, '../assets/academic/extensionMessages.js'), 'utf8'), sandbox);
-const { isMessage: isExtensionToWebviewMessage } = sandbox.window.academicExtensionMessages;
+const {
+    PDF_RANGE_FRAME_BYTES, isExtensionToWebviewMessage, isSyncTexForwardRequest, isWebviewToExtensionMessage,
+} = require('../src/shared/protocol.ts');
 
 test('copy settings accept only the two supported modes', () => {
     const accepts = copyMode => isExtensionToWebviewMessage({ type: 'selection.configure', copyMode });
@@ -22,12 +18,12 @@ test('navigation preferences and buffered document names are validated', () => {
     assert(isExtensionToWebviewMessage({ ...prefs, defaultAltShortcuts: false }));
     assert(!isExtensionToWebviewMessage({ ...prefs, defaultAltShortcuts: 'false' }));
     const load = { type: 'document.load', loadId: 1, data: new Uint8Array([1]).buffer,
-        isEmptyRevision: false, fingerprint: 'doc', preserveView: false };
+        isMissingRevision: false, fingerprint: 'doc', preserveView: false };
     assert(isExtensionToWebviewMessage({ ...load, filename: '论文.pdf' }));
     const empty = { ...load, filename: 'empty.pdf', data: new ArrayBuffer(0) };
     assert(isExtensionToWebviewMessage(empty));
-    assert(isExtensionToWebviewMessage({ ...empty, isEmptyRevision: true }));
-    assert(!isExtensionToWebviewMessage({ ...load, filename: 'present.pdf', isEmptyRevision: true }));
+    assert(isExtensionToWebviewMessage({ ...empty, isMissingRevision: true }));
+    assert(!isExtensionToWebviewMessage({ ...load, filename: 'present.pdf', isMissingRevision: true }));
     assert(!isExtensionToWebviewMessage({ ...load, filename: '' }));
 });
 
@@ -51,6 +47,16 @@ test('PDF ranges require a valid load, bounds, and binary response', () => {
     assert(!isExtensionToWebviewMessage({ ...response, data: 'not binary' }));
 });
 
+test('diff scan requests retain their message direction', () => {
+    const fields = { sessionId: 1, requestId: 1, direction: 'next', startPage: 2 };
+    const request = { type: 'diff.navigationRequest', ...fields };
+    const scan = { type: 'diff.scanForChange', ...fields };
+    assert(isWebviewToExtensionMessage(request));
+    assert(!isExtensionToWebviewMessage(request));
+    assert(isExtensionToWebviewMessage(scan));
+    assert(!isWebviewToExtensionMessage(scan));
+});
+
 test('both message boundaries reject malformed or oversized diff regions', () => {
     const region = { left: 0, top: 0, width: 0.5, height: 0.5 };
     const valid = [{ regions: [region] }];
@@ -64,6 +70,8 @@ test('both message boundaries reject malformed or oversized diff regions', () =>
         assert(accepts(valid));
         assert(!accepts([{ regions: [{ ...region, left: 0.9 }] }]));
         assert(!accepts([{ regions: Array(1) }]));
+        assert(accepts([{ regions: Array(199).fill(region) }, { regions: [region] }]));
+        assert(!accepts([{ regions: Array(199).fill(region) }, { regions: [region, region] }]));
         assert(!accepts([{ regions: Array(201).fill(region) }]));
     }
 });

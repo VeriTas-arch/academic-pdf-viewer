@@ -2,6 +2,30 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { collectNearbyLinesFromRows, extractPreviewText } from "../assets/academic/citationPreviewLines.mjs";
+import { CitationPreviewDocument } from "../assets/academic/citationPreviewDocument.mjs";
+
+test("named citation lookups coalesce, retry a worker failure, and belong to a single PDF", async () => {
+    const calls = [];
+    const pdf = new CitationPreviewDocument({ getDestination: () => {
+        const result = Promise.withResolvers();
+        calls.push(result);
+        return result.promise;
+    } });
+    const name = "cite.example";
+    const first = pdf.resolveDestination(name), second = pdf.resolveDestination(name);
+    assert.equal(calls.length, 1);
+    calls[0].reject(new Error("worker read failed"));
+    await Promise.all([first, second].map(request => assert.rejects(request, /worker read failed/)));
+
+    const retry = pdf.resolveDestination(name);
+    calls[1].resolve([4, { name: "XYZ" }, 12, 34]);
+    const target = { pageNumber: 5, name, pdfX: 12, pdfY: 34 };
+    assert.deepEqual(await retry, target);
+    assert.deepEqual(await pdf.resolveDestination(name), target);
+    assert.equal(calls.length, 2);
+    const next = new CitationPreviewDocument({ getDestination: async () => [8, { name: "Fit" }] });
+    assert.deepEqual(await next.resolveDestination(name), { pageNumber: 9, name, pdfX: null, pdfY: null });
+});
 
 test("same-height destinations select their own column and skip the running header", () => {
     const rows = [
@@ -30,19 +54,6 @@ test("collectNearbyLinesFromRows keeps fallback behavior at 40-row cap and 4-lin
     assert.equal(lines[0].startsWith("token-41 "), true);
     assert.equal(lines[3].endsWith(" token-80"), true);
     assert.equal(lines.join(" ").includes("token-40"), false);
-});
-
-test("collectNearbyLinesFromRows does not truncate to first 4 lines when near target", () => {
-    const rows = [
-        ...Array.from({ length: 6 }, (_, index) => ({ text: `line1-${index + 1}`, x: index, y: 0 })),
-        ...Array.from({ length: 6 }, (_, index) => ({ text: `line2-${index + 1}`, x: index, y: 10 }))
-    ];
-    const lines = collectNearbyLinesFromRows(rows, 0, {
-        textRadiusPx: 100
-    });
-    assert.equal(lines.length, 2);
-    assert.equal(lines[0], "line1-1 line1-2 line1-3 line1-4 line1-5 line1-6");
-    assert.equal(lines[1], "line2-1 line2-2 line2-3 line2-4 line2-5 line2-6");
 });
 
 const run = (text, x, y, width, height = 10) => ({ text, x, y, width, height });

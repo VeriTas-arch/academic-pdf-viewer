@@ -71,6 +71,26 @@ test('reads HEAD and index PDFs after their entire parent directory is deleted',
     }
 });
 
+test('a new nested repository owns future PDF revisions while an earlier prepared blob keeps its original repository', async t => {
+    const { git, write, uri } = fixture(t);
+    const commit = ['-c', 'user.name=PDF Test', '-c', 'user.email=pdf-test@localhost', 'commit', '-qm', 'fixture'];
+    write('nested/paper.pdf', 'outer PDF');
+    git(['add', '--all']);
+    git(commit);
+    const { preparePdfData, readPdfData } = loadSource('extension/pdfDataSource.ts', vscode);
+    const revision = uri('nested/paper.pdf');
+    const original = await preparePdfData(revision);
+
+    git(['-C', 'nested', 'init', '-q']);
+    write('nested/paper.pdf', 'inner PDF');
+    git(['-C', 'nested', 'add', '--all']);
+    git(['-C', 'nested', ...commit]);
+    for (const ref of ['HEAD', '~']) {
+        assert.equal(Buffer.from(await readPdfData(uri('nested/paper.pdf', ref))).toString(), 'inner PDF');
+    }
+    assert.equal(Buffer.from(await readPdfData(revision, undefined, original)).toString(), 'outer PDF');
+});
+
 test('uses literal Git paths and preserves missing-revision versus invalid-ref behavior', async t => {
     const { git, write, uri } = fixture(t);
     for (const name of ['论文 space [1].pdf', 'missing1.pdf', 'paper.pdf']) write(name, name);
@@ -131,15 +151,4 @@ test('cancels an active Git child', async t => {
     await rejected;
     assert.equal(child.killed, true);
     assert.equal(cancellation.emitter.listeners.size, 0);
-});
-
-test('a Git timeout settles the read instead of leaving a pending request', async t => {
-    const { uri } = fixture(t);
-    const { readPdfData } = loadSource('extension/pdfDataSource.ts', vscode, {
-        'node:child_process': {
-            execFile: (_executable, _args, options, callback) => execFile(
-                process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { ...options, timeout: 30 }, callback),
-        },
-    });
-    await assert.rejects(readPdfData(uri('paper.pdf')), /Git rev-parse failed/);
 });

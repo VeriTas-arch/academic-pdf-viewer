@@ -140,6 +140,17 @@
     }
 }
 
+.linkAnnotation.academic-link-border::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    box-sizing: border-box;
+    inset: calc(-0.5 * var(--academic-link-stroke));
+    border: inherit;
+    border-width: var(--academic-link-stroke);
+    border-radius: inherit;
+}
+
 .academicTextDrag :is(.academic-citation-link, .linkAnnotation[data-internal-link], .linkAnnotation[data-internal-link] a) {
     pointer-events: none !important;
 }
@@ -176,6 +187,24 @@ body.academicPdfDocumentUnavailable #outerContainer {
 
 body.academicPdfDocumentUnavailable #academicPdfDocumentState {
     display: flex;
+}
+
+.academicPdfSyncTexTarget {
+    position: absolute;
+    box-sizing: border-box;
+    border: 2px solid var(--vscode-editorInfo-foreground, #3794ff);
+    border-radius: 4px;
+    background: rgba(55, 148, 255, 0.1);
+    box-shadow: 0 0 0 3px rgba(55, 148, 255, 0.1), 0 0 8px rgba(55, 148, 255, 0.35);
+    opacity: 0.65;
+    pointer-events: none;
+    z-index: 20;
+}
+
+.academicPdfSyncTexTarget[data-synctex-target="point"] {
+    width: 32px;
+    height: 18px;
+    transform: translate(-50%, -50%);
 }
 
 .academicPdfDiffLayer {

@@ -1,18 +1,11 @@
 /// <reference path="./globals.d.ts" />
 
-"use strict";
-
-import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines.mjs";
+import { normalizeLinkPreviewResolutionScale } from "../shared/protocol.js";
+import { subscribe } from "./extensionMessages.js";
+import { CitationPreviewImageCache, type ImagePreview } from "./citationPreviewImageCache.mjs";
+import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } from "./citationPreviewDocument.mjs";
 
 (function () {
-    type Timer = ReturnType<typeof setTimeout> | null;
-    interface ViewportRect {
-        left: number;
-        top: number;
-        width: number;
-        height: number;
-    }
-
     interface PreviewLink {
         rect: ViewportRect;
         dest: PdfJsDestination;
@@ -28,105 +21,62 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
         link: PreviewLink;
     }
 
-    interface ResolvedDestination {
-        pageNumber: number;
-        name?: string;
-        pdfX: number | null;
-        pdfY: number | null;
-    }
-
-    interface PreviewGeometry {
-        pageNumber: number;
-        pixelWidth: number;
-        pixelHeight: number;
-        maxPixelWidth: number;
-        viewport: PdfJsViewport;
-        crop: PreviewCrop;
-    }
-
-    interface CanvasPreview extends PreviewGeometry {
-        canvas: HTMLCanvasElement;
-    }
-
-    interface CachedImagePreview extends PreviewGeometry {
-        blob: Blob;
-        element?: HTMLImageElement;
-    }
-
-    type ImagePreview = CanvasPreview | CachedImagePreview;
-
-    interface PendingPreviewEncoding {
-        pageNumber: number;
-        generation: number;
-        image: CanvasPreview;
-        cancelStart?: () => void;
-    }
-
-    interface TextBounds {
-        left: number;
-        right: number;
-    }
-
-    interface PreviewCrop {
-        left: number;
-        top: number;
-        width: number;
-        height: number;
-    }
-
     interface PopupPlacement {
         left: number;
         top: number;
     }
 
     const OPEN_DELAY_MS = 200;
-    const TEXT_RADIUS_PX = 90;
-    const DEFAULT_RESOLUTION_SCALE = 0;
-    const MIN_RESOLUTION_SCALE = 1;
-    const MAX_RESOLUTION_SCALE = 4;
     const MAX_PREVIEW_PIXELS = 25600000;
     const MAX_PREVIEW_DIMENSION = 16384;
     const MAX_PREVIEW_DISPLAY_WIDTH = 760;
     const PREVIEW_VIEWPORT_MARGIN = 16;
-    const PREVIEW_MARGIN_FALLBACK_RATIO = 0.08;
-    const TEXT_BOUND_PADDING_PX = 28;
     const HIT_PADDING_PX = 2;
     const MIN_HIT_HEIGHT_PX = 10;
     const SCALE_RENDER_DEBOUNCE_MS = 140;
-    const MAX_PREVIEW_CACHE_ENTRIES = 64;
-    const MAX_PREVIEW_CACHE_BYTES = 32 * 1024 * 1024;
-    const MAX_DECODED_PREVIEW_PIXELS = 80 * 1024 * 1024;
-    const DECODED_PREVIEW_IDLE_MS = 15_000;
-    const PREVIEW_SNAPSHOT_DELAY_MS = 50;
-    const MAX_DOCUMENT_CACHE_ENTRIES = 64;
     const WHEEL_ZOOM_SUPPRESS_HOVER_MS = 260;
     const CLOSE_DELAY_MS = 180;
     const pdfjsAdapter = window.academicPdfJsAdapter;
     const loadingPreview = "Loading preview…";
     const noNearbyText = "No nearby text found.";
 
+    class PreviewTimer {
+        private id?: number;
+
+        get pending(): boolean {
+            return this.id !== undefined;
+        }
+
+        schedule(delay: number, run: () => void): void {
+            this.cancel();
+            this.id = window.setTimeout(() => {
+                this.id = undefined;
+                run();
+            }, delay);
+        }
+
+        cancel(): void {
+            if (this.id !== undefined) {
+                window.clearTimeout(this.id);
+                this.id = undefined;
+            }
+        }
+    }
+
     class CitationPreviewController {
         _app: PdfJsApplication;
-        _eventBus: PdfJsEventBus;
-        _pdfDocument: PdfJsDocument | null = null;
+        _document: CitationPreviewDocument | null = null;
         _pendingPointerMoveFrame: number | null = null;
-        _openTimer: Timer = null;
-        _previewCache = new Map<number, CachedImagePreview>();
-        _previewCacheBytes = 0;
-        _decodedPreviewIdleTimer: Timer = null;
-        _pendingPreviewEncoding: PendingPreviewEncoding | null = null;
-        _textCache: Map<string, string> = new Map();
-        _annotationCache: Map<number, Promise<PdfJsAnnotation[]>> = new Map();
-        _textContentCache: Map<number, Promise<PdfJsTextContent>> = new Map();
-        _pageRenderIds: Map<number, number> = new Map();
-        _nextPageRenderId = 0;
-        _documentGeneration: number = 0;
+        readonly _openTimer = new PreviewTimer();
+        readonly _imageCache = new CitationPreviewImageCache();
+        _loadingOverlays = new Set<PdfJsPageView>();
         _pageOverlays = new Map<HTMLElement, { layer: HTMLElement; links: Map<HTMLElement, PreviewLink> }>();
         _previewRequestId: number = 0;
         _popup: HTMLDivElement;
-        _scaleRenderTimer: Timer = null;
-        _suppressedOpenTimer: Timer = null;
-        _closeTimer: Timer = null;
+        readonly _pageLabel = popupPart("meta");
+        readonly _excerpt = popupPart("text");
+        readonly _scaleRenderTimer = new PreviewTimer();
+        readonly _closeTimer = new PreviewTimer();
         _suppressHoverUntil: number = 0;
         _activeRenderTask: PdfJsRenderTask | null = null;
         _enabled: boolean;
@@ -134,19 +84,16 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
         _controlPressed: boolean = false;
         _hoveredPreview: HoveredPreview | null = null;
         _pointerPosition: { x: number; y: number } | null = null;
-        _displayedImage: ImagePreview | null = null;
-        _previewGeneration = 0;
-        _refreshTimer: Timer = null;
+        readonly _refreshTimer = new PreviewTimer();
         _displayWidth = 0;
         _displayDensity = 0;
 
         constructor(app: PdfJsApplication) {
             const config = window.academicViewerConfiguration;
             this._app = app;
-            this._eventBus = app.eventBus;
             this._popup = this._createPopup();
             this._enabled = config.linkPreviewEnabled !== false;
-            this._resolutionScale = normalizeResolutionScale(config.linkPreviewResolutionScale);
+            this._resolutionScale = normalizeLinkPreviewResolutionScale(config.linkPreviewResolutionScale);
         }
 
         initialize(): void {
@@ -156,9 +103,9 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             window.addEventListener("resize", refresh);
             document.addEventListener("visibilitychange", () => {
                 if (document.hidden) {
-                    this._cancelScheduledEncoding();
+                    this._imageCache.cancelScheduledEncoding();
                     this._releaseControl();
-                    this._releaseDecodedPreviews();
+                    this._imageCache.releaseDecoded();
                 }
             });
             let media: MediaQueryList;
@@ -177,28 +124,24 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
                 media.removeEventListener("change", watchDensity);
                 window.removeEventListener("resize", refresh);
                 this._hidePopup();
-                this._clearPreviewCache();
+                this._imageCache.clear();
             });
             const resetDocument = (pdfDocument: PdfJsDocument | null) => {
-                this._documentGeneration += 1;
-                this._pdfDocument = pdfDocument;
+                this._document = pdfDocument && new CitationPreviewDocument(pdfDocument);
+                this._loadingOverlays = new Set();
                 this._hidePopup();
-                this._clearPreviewCache();
-                this._textCache.clear();
-                this._annotationCache.clear();
-                this._textContentCache.clear();
-                this._pageRenderIds.clear();
-                this._cancelScheduledScaleRender();
+                this._imageCache.clear();
+                this._scaleRenderTimer.cancel();
                 this._hoveredPreview = null;
                 this._clearAllOverlays();
                 if (pdfDocument && this._enabled) {
-                    this._renderCachedPages();
+                    this._renderCachedLinkOverlays();
                 }
             };
-            this._eventBus.on("pagesdestroy", () => resetDocument(null));
-            this._eventBus.on("pagesinit", () => resetDocument(this._app.pdfDocument));
+            this._app.eventBus.on("pagesdestroy", () => resetDocument(null));
+            this._app.eventBus.on("pagesinit", () => resetDocument(this._app.pdfDocument));
 
-            this._eventBus.on("pagerender", () => {
+            this._app.eventBus.on("pagerender", () => {
                 // PDF.js evicts old page layers when a new view enters its render buffer.
                 for (const [page, { layer }] of this._pageOverlays) {
                     if (layer.parentElement !== page) {
@@ -206,21 +149,21 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
                     }
                 }
             });
-            this._eventBus.on("pagerendered", (event: { pageNumber: number; cssTransform?: boolean }) => {
+            this._app.eventBus.on("pagerendered", (event: { pageNumber: number; cssTransform?: boolean }) => {
                 if (!this._enabled) {
                     return;
                 }
                 if (event.cssTransform) {
-                    this._scheduleScaleRender();
+                    this._scheduleLinkOverlays();
                     return;
                 }
-                this._renderPage(event.pageNumber);
+                this._renderLinkOverlays(event.pageNumber);
             });
 
-            this._eventBus.on("scalechanged", () => {
+            this._app.eventBus.on("scalechanged", () => {
                 this._hidePopup();
                 if (this._enabled) {
-                    this._scheduleScaleRender();
+                    this._scheduleLinkOverlays();
                 }
             });
 
@@ -230,7 +173,7 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
                 this._openHoveredPreview(true);
             });
 
-            window.academicExtensionMessages.subscribe(message => {
+            subscribe(message => {
                 if (message.type === "linkPreview.configure") {
                     this._configure(message.enabled, message.resolutionScale);
                 }
@@ -281,7 +224,7 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             window.addEventListener("pointerout", event => {
                 if (event.relatedTarget === null) {
                     this._pointerPosition = null;
-                    this._cancelClose();
+                    this._closeTimer.cancel();
                     this._setHoveredPreview(null);
                     this._cancelPendingPointerMoveFrame();
                 }
@@ -295,50 +238,24 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             }
             const suppressedForMs = this._suppressHoverUntil - performance.now();
             if (suppressedForMs > 0) {
-                this._scheduleSuppressedOpen(hovered, suppressedForMs);
+                this._openTimer.schedule(Math.ceil(suppressedForMs) + 1, () => {
+                    if (this._hoveredPreview === hovered) {
+                        this._openHoveredPreview(true);
+                    }
+                });
                 return;
             }
-            this._cancelSuppressedOpen();
             const open = () => {
                 if (this._controlPressed && this._hoveredPreview === hovered) {
                     this._showPopup(hovered.anchor, hovered.link);
                 }
             };
-            this._cancelOpen();
             if (immediate) {
+                this._openTimer.cancel();
                 open();
             } else {
-                this._openTimer = setTimeout(() => {
-                    this._openTimer = null;
-                    open();
-                }, OPEN_DELAY_MS);
+                this._openTimer.schedule(OPEN_DELAY_MS, open);
             }
-        }
-
-        _cancelOpen(): void {
-            if (this._openTimer === null) {
-                return;
-            }
-            clearTimeout(this._openTimer);
-            this._openTimer = null;
-        }
-
-        _scheduleSuppressedOpen(hovered: HoveredPreview, delayMs: number): void {
-            this._cancelSuppressedOpen();
-            this._suppressedOpenTimer = setTimeout(() => {
-                this._suppressedOpenTimer = null;
-                if (this._hoveredPreview === hovered) {
-                    this._openHoveredPreview(true);
-                }
-            }, Math.ceil(delayMs) + 1);
-        }
-
-        _cancelSuppressedOpen(): void {
-            if (!this._suppressedOpenTimer) {
-                return;
-            }
-            clearTimeout(this._suppressedOpenTimer);
-            this._suppressedOpenTimer = null;
         }
 
         _releaseControl(): void {
@@ -351,7 +268,7 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
         }
 
         _configure(enabled: boolean, resolutionScale: number): void {
-            const normalizedScale = normalizeResolutionScale(resolutionScale);
+            const normalizedScale = normalizeLinkPreviewResolutionScale(resolutionScale);
             const enabledChanged = this._enabled !== enabled;
             const resolutionChanged = this._resolutionScale !== normalizedScale;
             if (!enabledChanged && !resolutionChanged) {
@@ -362,75 +279,60 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             this._hoveredPreview = null;
             this._hidePopup();
             if (resolutionChanged || !enabled) {
-                this._clearPreviewCache();
+                this._imageCache.clear();
             }
             if (!enabledChanged) {
                 return;
             }
-            this._cancelScheduledScaleRender();
+            this._scaleRenderTimer.cancel();
             this._clearAllOverlays();
             if (enabled) {
-                this._renderCachedPages();
+                this._renderCachedLinkOverlays();
             }
         }
 
-        _scheduleScaleRender(): void {
-            if (this._scaleRenderTimer) {
-                clearTimeout(this._scaleRenderTimer);
-            }
-            this._scaleRenderTimer = setTimeout(() => {
-                this._scaleRenderTimer = null;
-                this._renderCachedPages();
-            }, SCALE_RENDER_DEBOUNCE_MS);
+        _scheduleLinkOverlays(): void {
+            this._scaleRenderTimer.schedule(SCALE_RENDER_DEBOUNCE_MS, () => this._renderCachedLinkOverlays());
         }
 
-        _cancelScheduledScaleRender(): void {
-            if (!this._scaleRenderTimer) {
-                return;
-            }
-            clearTimeout(this._scaleRenderTimer);
-            this._scaleRenderTimer = null;
-        }
-
-        _renderCachedPages(): void {
+        _renderCachedLinkOverlays(): void {
             if (!this._enabled) {
                 return;
             }
             for (const { id, renderingState } of this._app.pdfViewer.getCachedPageViews()) {
                 if (renderingState === 3) {
-                    this._renderPage(id);
+                    this._renderLinkOverlays(id);
                 }
             }
         }
 
-        async _renderPage(pageNumber: number): Promise<void> {
-            if (!this._enabled || !this._pdfDocument) {
+        async _renderLinkOverlays(pageNumber: number): Promise<void> {
+            const source = this._document;
+            if (!this._enabled || !source) {
                 return;
             }
-            const renderId = ++this._nextPageRenderId;
-            const documentGeneration = this._documentGeneration;
-            rememberBoundedEntry(this._pageRenderIds, pageNumber, renderId, MAX_DOCUMENT_CACHE_ENTRIES);
-
             const pageView = this._app.pdfViewer.getPageView(pageNumber - 1);
-            if (!pageView || !pageView.div || !pageView.viewport) {
+            if (!pageView?.div || !pageView.viewport) {
                 return;
             }
-
             this._clearPageOverlays(pageView.div);
-
+            const loading = this._loadingOverlays;
+            if (loading.has(pageView)) {
+                return;
+            }
+            loading.add(pageView);
             let annotations: PdfJsAnnotation[];
             try {
-                annotations = await this._getPageAnnotations(pageNumber);
+                annotations = await source.getAnnotations(pageNumber);
             } catch (error) {
-                if (this._documentGeneration === documentGeneration) {
+                if (this._document === source) {
                     console.warn("Failed to read PDF link annotations.", error);
                 }
                 return;
+            } finally {
+                loading.delete(pageView);
             }
-            if (!this._enabled
-                || this._documentGeneration !== documentGeneration
-                || this._pageRenderIds.get(pageNumber) !== renderId
-                || !this._app.pdfViewer.getCachedPageViews().has(pageView)) {
+            if (!this._enabled || this._document !== source || !this._app.pdfViewer.getCachedPageViews().has(pageView)) {
                 return;
             }
             for (const annotation of annotations) {
@@ -443,12 +345,6 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             this._openHoveredPreview(true);
         }
 
-        _getPageAnnotations(pageNumber: number): Promise<PdfJsAnnotation[]> {
-            return getCachedPromise(this._annotationCache, pageNumber, () => (
-                this._pdfDocument!.getPage(pageNumber).then(page => page.getAnnotations({ intent: "display" }))
-            ));
-        }
-
         _appendOverlay(pageView: PdfJsPageView, annotation: InternalLinkAnnotation): void {
             const rect = viewportRect(pageView.viewport, annotation.rect);
             if (!rect || rect.width <= 0 || rect.height <= 0) {
@@ -458,8 +354,19 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             if (!pageOverlay) {
                 const layer = document.createElement("div");
                 layer.className = "academic-citation-layer";
+                const links = new Map<HTMLElement, PreviewLink>();
+                layer.addEventListener("click", event => {
+                    const anchor = event.target instanceof Element && event.target.closest<HTMLElement>(".academic-citation-link");
+                    const link = anchor && links.get(anchor);
+                    if (link) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        this._hidePopup();
+                        this._app.pdfLinkService.goToDestination(link.dest);
+                    }
+                });
                 pageView.div.append(layer);
-                pageOverlay = { layer, links: new Map() };
+                pageOverlay = { layer, links };
                 this._pageOverlays.set(pageView.div, pageOverlay);
             }
 
@@ -474,18 +381,7 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             overlay.style.width = `${rect.width}px`;
             overlay.style.height = `${rect.height}px`;
 
-            const link = {
-                rect,
-                dest: annotation.dest
-            };
-            pageOverlay.links.set(overlay, link);
-            overlay.addEventListener("click", (event: MouseEvent) => {
-                event.preventDefault();
-                event.stopPropagation();
-                this._hidePopup();
-                this._app.pdfLinkService.goToDestination(link.dest);
-            });
-
+            pageOverlay.links.set(overlay, { rect, dest: annotation.dest });
             pageOverlay.layer.append(overlay);
         }
 
@@ -514,62 +410,54 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             if (!link) {
                 return false;
             }
-            this._cancelClose();
+            this._closeTimer.cancel();
             this._setHoveredPreview({ anchor, link });
             return true;
         }
 
-    _syncHoveredPreviewAtPointer(): boolean {
-        if (!this._pointerPosition) {
-            this._cancelClose();
-            return this._setHoveredPreview(null);
-        }
-        const { x, y } = this._pointerPosition;
-        const elements = document.elementsFromPoint(x, y);
-        if (this._popup.classList.contains("is-open")
-            && elements.some(element => element === this._popup || this._popup.contains(element))) {
-            this._cancelClose();
-            return false;
-        }
-        let directAnchor: HTMLElement | null = null;
-        let page: HTMLElement | null = null;
-        for (const element of elements) {
-            if (!directAnchor) {
-                directAnchor = element.closest<HTMLElement>(".academic-citation-link");
-            }
-            if (!page) {
-                page = element.closest<HTMLElement>(".page");
-            }
-            if (directAnchor && page) {
-                break;
-            }
-        }
-        const overlays = page ? this._pageOverlays.get(page)?.links : undefined;
-        const pageRect = page && !directAnchor ? page.getBoundingClientRect() : null;
-        let anchor = directAnchor;
-        if (!anchor && overlays) {
-            if (!pageRect) {
+        _syncHoveredPreviewAtPointer(): boolean {
+            if (!this._pointerPosition) {
+                this._closeTimer.cancel();
                 return this._setHoveredPreview(null);
             }
-            for (const [candidate, link] of overlays) {
-                if (containsClientPointInPage(pageRect, link.rect, x, y)) {
-                    anchor = candidate;
+            const { x, y } = this._pointerPosition;
+            const elements = document.elementsFromPoint(x, y);
+            const popupOpen = this._popup.classList.contains("is-open");
+            if (popupOpen && elements.some(element => this._popup.contains(element))) {
+                this._closeTimer.cancel();
+                return false;
+            }
+            let anchor: HTMLElement | null = null;
+            let page: HTMLElement | null = null;
+            for (const element of elements) {
+                anchor ??= element.closest<HTMLElement>(".academic-citation-link");
+                page ??= element.closest<HTMLElement>(".page");
+                if (anchor && page) {
                     break;
                 }
             }
+            const links = page && this._pageOverlays.get(page)?.links;
+            if (!anchor && page && links) {
+                const pageRect = page.getBoundingClientRect();
+                for (const [candidate, link] of links) {
+                    if (containsClientPointInPage(pageRect, link.rect, x, y)) {
+                        anchor = candidate;
+                        break;
+                    }
+                }
+            }
+            const link = anchor && links?.get(anchor);
+            if (anchor && link) {
+                this._closeTimer.cancel();
+                return this._setHoveredPreview({ anchor, link });
+            }
+            if (popupOpen && this._hoveredPreview) {
+                this._scheduleClose();
+                return false;
+            }
+            this._closeTimer.cancel();
+            return this._setHoveredPreview(null);
         }
-        const link = anchor && overlays?.get(anchor);
-        if (anchor && link) {
-            this._cancelClose();
-            return this._setHoveredPreview({ anchor, link });
-        }
-        if (this._popup.classList.contains("is-open") && this._hoveredPreview) {
-            this._scheduleClose();
-            return false;
-        }
-        this._cancelClose();
-        return this._setHoveredPreview(null);
-    }
 
         _setHoveredPreview(hovered: HoveredPreview | null): boolean {
             if (this._hoveredPreview?.anchor === hovered?.anchor) {
@@ -589,35 +477,32 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
         }
 
         _schedulePreviewRefresh(): void {
-            if (!this._popup.classList.contains("is-open") || !this._displayedImage) {
+            if (!this._popup.classList.contains("is-open") || !this._imageCache.displayed) {
                 return;
             }
             const width = this._getPreviewDisplayWidth();
             const density = this._getPreviewDensity();
-            const requiredWidth = Math.min(Math.ceil(width * density), this._displayedImage.maxPixelWidth);
+            const requiredWidth = Math.min(Math.ceil(width * density), this._imageCache.displayed.maxPixelWidth);
             if (Math.abs(width - this._displayWidth) < 0.5 && density === this._displayDensity
-                && this._displayedImage.pixelWidth >= requiredWidth) {
+                && this._imageCache.displayed.pixelWidth >= requiredWidth) {
                 return;
             }
-            if (this._refreshTimer) {
-                clearTimeout(this._refreshTimer);
-            }
-            this._refreshTimer = setTimeout(() => {
-                this._refreshTimer = null;
+            this._refreshTimer.schedule(SCALE_RENDER_DEBOUNCE_MS, () => {
                 const hovered = this._hoveredPreview;
                 if (hovered && this._controlPressed && this._popup.classList.contains("is-open")) {
                     void this._showPopup(hovered.anchor, hovered.link, true);
                 }
-            }, SCALE_RENDER_DEBOUNCE_MS);
+            });
         }
 
         async _showPopup(anchor: HTMLElement, link: PreviewLink, preserveScroll = false): Promise<void> {
-            if (this._isHoverSuppressed()) {
+            const source = this._document;
+            if (!source || this._isHoverSuppressed()) {
                 return;
             }
             this._cancelActiveRenderTask();
             const requestId = ++this._previewRequestId;
-            const destination = await this._resolveDestination(link.dest).catch((error: unknown): null => {
+            const destination = await source.resolveDestination(link.dest).catch((error: unknown): null => {
                 console.warn("Failed to resolve PDF link destination.", error);
                 return null;
             });
@@ -626,37 +511,42 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             }
 
             this._popup.classList.add("is-open");
-            const cachedText = getCachedEntry(this._textCache, textPreviewKey(destination));
-            const cachedImage = this._getCachedImagePreview(destination.pageNumber);
+            this._pageLabel.textContent = `Page ${destination.pageNumber}`;
+            const excerpt = source.getExcerpt(destination);
+            const cachedImage = this._imageCache.get(destination.pageNumber);
             if (!preserveScroll && cachedImage) {
-                this._renderPopupContent(destination, cachedText ?? loadingPreview, cachedImage, anchor);
+                this._renderPopupContent(destination, typeof excerpt === "string" ? excerpt : loadingPreview, cachedImage, anchor);
             } else if (!preserveScroll) {
-                this._setDisplayedImage(null);
-                this._popup.innerHTML = `
-        <div class="academic-citation-popup__meta">${this._pageLabel(destination)}</div>
-        <div class="academic-citation-popup__preview"><div class="academic-citation-popup__loading">${escapeHtml(loadingPreview)}</div></div>
-      `;
+                this._imageCache.display(null);
+                const preview = popupPart("preview");
+                const loading = popupPart("loading");
+                loading.textContent = loadingPreview;
+                preview.append(loading);
+                this._popup.replaceChildren(this._pageLabel, preview);
             }
             this._positionPopup(anchor);
 
             const [text, image] = await Promise.all([
-                this._getTextPreview(destination).catch((error: unknown): string => {
+                Promise.resolve(excerpt).catch((error: unknown): string => {
                     console.warn("Failed to render PDF link text preview.", error);
                     return "";
                 }),
-                this._getImagePreview(destination.pageNumber, requestId, cachedImage).catch((error: unknown): null => {
+                this._getImagePreview(source, destination.pageNumber, requestId, cachedImage).catch((error: unknown): null => {
                     console.warn("Failed to render PDF link image preview.", error);
                     return null;
                 })
             ]);
             if (requestId !== this._previewRequestId || this._isHoverSuppressed()) {
+                if (image && "canvas" in image) {
+                    this._imageCache.releaseUnusedCanvas(image);
+                }
                 return;
             }
-            if (!image && this._displayedImage) {
+            if (!image && this._imageCache.displayed) {
                 return;
             }
             if (image && image === cachedImage && !preserveScroll) {
-                this._popup.querySelector(".academic-citation-popup__text")!.textContent = text || noNearbyText;
+                this._excerpt.textContent = text || noNearbyText;
                 return;
             }
             this._renderPopupContent(
@@ -666,10 +556,6 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
                 anchor,
                 preserveScroll || Boolean(cachedImage)
             );
-        }
-
-        _pageLabel(destination: ResolvedDestination): string {
-            return `Page ${destination.pageNumber}`;
         }
 
         _renderPopupContent(
@@ -683,70 +569,24 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             const scroll = preserveScroll && previous && this._displayWidth > 0
                 ? { top: previous.scrollTop / this._displayWidth, left: previous.scrollLeft / this._displayWidth }
                 : null;
-            this._setDisplayedImage(image);
-            this._popup.innerHTML = `
-        <div class="academic-citation-popup__meta">${this._pageLabel(destination)}</div>
-        ${image ? '<div class="academic-citation-popup__preview"><div style="position:relative"></div></div>' : ""}
-        <div class="academic-citation-popup__text">${escapeHtml(text || noNearbyText)}</div>
-      `;
-            const surface = image && ("canvas" in image ? image.canvas : this._getPreviewElement(image));
-            if (surface) {
+            const surface = this._imageCache.display(image);
+            this._excerpt.textContent = text || noNearbyText;
+            this._popup.replaceChildren(this._pageLabel, this._excerpt);
+            if (image && surface) {
+                const preview = popupPart("preview");
+                const content = document.createElement("div");
+                content.style.position = "relative";
                 surface.className = "academic-citation-popup__image";
                 surface.setAttribute("aria-hidden", "true");
-                this._popup.querySelector(".academic-citation-popup__preview > div")?.append(surface);
+                content.append(surface);
+                preview.append(content);
+                this._excerpt.before(preview);
+                this._scrollPreviewToDestination(preview, surface, image, destination, anchor, scroll);
+            } else {
+                requestAnimationFrame(() => this._positionPopup(anchor));
             }
             this._displayWidth = this._getPreviewDisplayWidth();
             this._displayDensity = this._getPreviewDensity();
-            this._bindPreviewScroll(image, destination, anchor, scroll);
-            requestAnimationFrame(() => this._positionPopup(anchor));
-        }
-
-        _setDisplayedImage(image: ImagePreview | null): void {
-            if (this._displayedImage === image) {
-                return;
-            }
-            const previous = this._displayedImage;
-            this._displayedImage = image;
-            if (previous && "canvas" in previous) {
-                previous.canvas.remove();
-                this._releasePreviewCanvas(previous);
-            } else if (previous) {
-                if (this._previewCache.get(previous.pageNumber) !== previous) {
-                    releaseDecodedImage(previous);
-                }
-                if (this._decodedPreviewIdleTimer === null) {
-                    this._decodedPreviewIdleTimer = window.setTimeout(() => this._releaseDecodedPreviews(), DECODED_PREVIEW_IDLE_MS);
-                }
-            }
-        }
-
-        _getPreviewElement(image: CachedImagePreview): HTMLImageElement {
-            if (this._decodedPreviewIdleTimer !== null) {
-                clearTimeout(this._decodedPreviewIdleTimer);
-                this._decodedPreviewIdleTimer = null;
-            }
-            if (image.element) {
-                return image.element;
-            }
-            // Keep the most recently viewed decoded images. Their PNGs have a separate byte limit.
-            let pixels = image.pixelWidth * image.pixelHeight;
-            for (const other of [...this._previewCache.values()].reverse()) {
-                if (other === image || !other.element) {
-                    continue;
-                }
-                pixels += other.pixelWidth * other.pixelHeight;
-                if (pixels > MAX_DECODED_PREVIEW_PIXELS) {
-                    releaseDecodedImage(other);
-                }
-            }
-            const element = document.createElement("img");
-            element.alt = "";
-            element.draggable = false;
-            element.width = image.pixelWidth;
-            element.height = image.pixelHeight;
-            element.src = URL.createObjectURL(image.blob);
-            image.element = element;
-            return element;
         }
 
         _isHoverSuppressed(): boolean {
@@ -754,27 +594,23 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
         }
 
         _hidePopup(): void {
-            if (this._refreshTimer) {
-                clearTimeout(this._refreshTimer);
-                this._refreshTimer = null;
-            }
+            this._refreshTimer.cancel();
             this._previewRequestId++;
             this._cancelActiveRenderTask();
-            this._cancelOpen();
-            this._cancelSuppressedOpen();
-            this._cancelClose();
+            this._openTimer.cancel();
+            this._closeTimer.cancel();
             this._cancelPendingPointerMoveFrame();
             this._popup.classList.remove("is-open");
-            this._popup.innerHTML = "";
-            this._setDisplayedImage(null);
+            this._popup.replaceChildren();
+            this._excerpt.textContent = "";
+            this._imageCache.display(null);
         }
 
         _scheduleClose(): void {
-            if (this._closeTimer !== null) {
+            if (this._closeTimer.pending) {
                 return;
             }
-            this._closeTimer = setTimeout(() => {
-                this._closeTimer = null;
+            this._closeTimer.schedule(CLOSE_DELAY_MS, () => {
                 if (this._pointerPosition && this._popup.classList.contains("is-open")) {
                     const { x, y } = this._pointerPosition;
                     const rect = this._popup.getBoundingClientRect();
@@ -783,15 +619,7 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
                     }
                 }
                 this._setHoveredPreview(null);
-            }, CLOSE_DELAY_MS);
-        }
-
-        _cancelClose(): void {
-            if (this._closeTimer === null) {
-                return;
-            }
-            clearTimeout(this._closeTimer);
-            this._closeTimer = null;
+            });
         }
 
         _cancelPendingPointerMoveFrame(): void {
@@ -828,20 +656,14 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             return popup;
         }
 
-        _bindPreviewScroll(
-            image: ImagePreview | null,
+        _scrollPreviewToDestination(
+            preview: HTMLElement,
+            previewImage: HTMLElement,
+            image: ImagePreview,
             destination: ResolvedDestination,
             anchor: HTMLElement,
             scroll: { top: number; left: number } | null = null
         ): void {
-            const preview = this._popup.querySelector<HTMLElement>(".academic-citation-popup__preview");
-            if (!preview) {
-                return;
-            }
-            if (!image) {
-                return;
-            }
-            const previewImage = preview.querySelector<HTMLElement>(".academic-citation-popup__image");
             const point = destinationPoint(destination, image.viewport);
             const x = point.x === null ? 0 : clamp((point.x - image.crop.left) / image.crop.width, 0, 1);
             const y = point.y === null ? 0 : clamp((point.y - image.crop.top) / image.crop.height, 0, 1);
@@ -852,9 +674,9 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
                 left: `clamp(0px, calc(${x * 100}% - 10px), 100% - 20px)`,
                 top: `clamp(0px, calc(${y * 100}% - 10px), 100% - 20px)`
             });
-            previewImage?.after(target);
+            previewImage.after(target);
             const settlePreview = () => {
-                if (!preview.isConnected || this._displayedImage !== image) {
+                if (!preview.isConnected || this._imageCache.displayed !== image) {
                     return;
                 }
                 this._positionPopup(anchor);
@@ -866,9 +688,7 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
                 this._schedulePreviewRefresh();
             };
             // Explicit image dimensions make layout available before PNG decoding completes.
-            if (previewImage) {
-                requestAnimationFrame(settlePreview);
-            }
+            requestAnimationFrame(settlePreview);
         }
 
         _positionPopup(anchor: HTMLElement): void {
@@ -880,86 +700,25 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             this._popup.style.top = `${placement.top}px`;
         }
 
-        async _resolveDestination(dest: PdfJsDestination): Promise<ResolvedDestination | null> {
-            const pdfDocument = this._pdfDocument;
-            if (!pdfDocument) {
-                return null;
-            }
-
-            const explicitDest = typeof dest === "string"
-                ? await pdfDocument.getDestination(dest)
-                : dest;
-            if (!Array.isArray(explicitDest) || explicitDest.length < 2) {
-                return null;
-            }
-
-            const destRef = explicitDest[0];
-            let pageNumber: number | null = null;
-            if (typeof destRef === "number" && Number.isInteger(destRef)) {
-                pageNumber = destRef + 1;
-            } else if (destRef && typeof destRef === "object") {
-                pageNumber = getCachedPageNumber(pdfDocument, destRef);
-                if (!pageNumber) {
-                    pageNumber = (await pdfDocument.getPageIndex(destRef)) + 1;
-                }
-            }
-            if (typeof pageNumber !== "number" || !Number.isInteger(pageNumber)) {
-                return null;
-            }
-
-            const position = getDestinationPosition(explicitDest);
-            return {
-                pageNumber,
-                name: typeof dest === "string" ? dest : undefined,
-                pdfX: position.x,
-                pdfY: position.y
-            };
-        }
-
-        async _getTextPreview(destination: ResolvedDestination): Promise<string> {
-            const key = textPreviewKey(destination);
-            const cachedText = getCachedEntry(this._textCache, key);
-            if (cachedText !== undefined) {
-                return cachedText;
-            }
-
-            const pdfDocument = this._pdfDocument!;
-            const [page, textContent] = await Promise.all([
-                pdfDocument.getPage(destination.pageNumber), this._getPageTextContent(destination.pageNumber)
-            ]);
-            if (pdfDocument !== this._pdfDocument) {
-                return "";
-            }
-            const viewport = page.getViewport({ scale: 1 });
-            const point = destinationPoint(destination, viewport);
-            const text = extractPreviewText(positionedText(textContent.items, viewport), point.y,
-                { textRadiusPx: TEXT_RADIUS_PX, targetX: point.x }, destination.name);
-            rememberBoundedEntry(this._textCache, key, text, MAX_DOCUMENT_CACHE_ENTRIES);
-            return text;
-        }
-
-        async _getImagePreview(pageNumber: number, requestId: number, cached: ImagePreview | undefined): Promise<ImagePreview | null> {
-            const pdfDocument = this._pdfDocument!;
-            const generation = this._previewGeneration;
+        async _getImagePreview(source: CitationPreviewDocument, pageNumber: number,
+            requestId: number, cached: ImagePreview | undefined): Promise<ImagePreview | null> {
             if (cached && cached.pixelWidth >= Math.min(cached.maxPixelWidth,
                 Math.ceil(this._getPreviewDisplayWidth() * this._getPreviewDensity()))) {
                 return cached;
             }
-            const page = await pdfDocument.getPage(pageNumber);
+            const page = await source.pdf.getPage(pageNumber);
             if (requestId !== this._previewRequestId) {
                 return null;
             }
-            const baseViewport = page.getViewport({ scale: 1 });
             const viewer = this._app.pdfViewer;
             const nativeFormLayer = viewer.getPageView(pageNumber - 1)?.annotationLayer?.renderForms;
-            const [baseTextBounds, annotations] = await Promise.all([
-                this._getPageTextBounds(pageNumber, baseViewport),
-                nativeFormLayer ? this._getPageAnnotations(pageNumber).catch(() => undefined) : undefined
+            const [{ viewport: baseViewport, crop: baseCrop }, annotations] = await Promise.all([
+                source.getPageText(pageNumber),
+                nativeFormLayer ? source.getAnnotations(pageNumber).catch(() => undefined) : undefined
             ]);
-            if (requestId !== this._previewRequestId || generation !== this._previewGeneration) {
+            if (requestId !== this._previewRequestId) {
                 return null;
             }
-            const baseCrop = getPreviewCrop(baseViewport, baseTextBounds);
             const loading = this._popup.querySelector<HTMLElement>(".academic-citation-popup__preview > .academic-citation-popup__loading");
             if (loading) {
                 // Lay out the same scrollable page height before measuring the content width.
@@ -976,15 +735,14 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             const pixelWidth = Math.max(1, Math.min(Math.ceil(displayWidth * this._getPreviewDensity()), maxPixelWidth));
             const scale = Math.min(pixelWidth / baseCrop.width, maxPixelScale);
             const pixelHeight = Math.max(1, Math.floor(baseCrop.height * scale));
-            const cachedPreview = this._getCachedImagePreview(pageNumber);
+            const cachedPreview = this._imageCache.get(pageNumber);
             if (cachedPreview && cachedPreview.pixelWidth >= pixelWidth) {
                 return cachedPreview;
             }
-            const crop = scalePreviewCrop(baseCrop, scale);
             const croppedViewport = page.getViewport({
                 scale,
-                offsetX: -crop.left,
-                offsetY: -crop.top
+                offsetX: -baseCrop.left * scale,
+                offsetY: -baseCrop.top * scale
             });
 
             const canvas = document.createElement("canvas");
@@ -1001,10 +759,7 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             const renderTask = page.render({
                 canvasContext: context,
                 viewport: croppedViewport,
-                // A link-only page can share the reader's drawing instructions and decoded images.
-                // Widgets and other annotations need their own appearance painted into the popup.
-                annotationMode: annotations?.every(annotation => annotation.subtype === "Link")
-                    ? pdfjsLib.AnnotationMode.ENABLE_FORMS : pdfjsLib.AnnotationMode.ENABLE
+                annotationMode: pdfjsAdapter.canvasAnnotationMode(annotations)
             }) as PdfJsRenderTask;
             this._activeRenderTask = renderTask;
             try {
@@ -1021,17 +776,16 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
                 }
                 // Like PDF.js thumbnails, a preview owns no page resources after drawing.
                 const view = viewer.getPageView(pageNumber - 1);
-                if (this._pdfDocument === pdfDocument && (!view || !viewer.getCachedPageViews().has(view))) {
+                if (this._document === source && (!view || !viewer.getCachedPageViews().has(view))) {
                     page.cleanup();
                 }
             }
-            if (this._pdfDocument !== pdfDocument || generation !== this._previewGeneration
-                || requestId !== this._previewRequestId) {
+            if (requestId !== this._previewRequestId) {
                 canvas.width = 0;
                 canvas.height = 0;
                 return null;
             }
-            const image = {
+            return {
                 pageNumber,
                 canvas,
                 pixelWidth,
@@ -1040,74 +794,6 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
                 viewport: baseViewport,
                 crop: baseCrop
             };
-            this._startPreviewEncoding(image);
-            return image;
-        }
-
-        _startPreviewEncoding(image: CanvasPreview): void {
-            if (this._pendingPreviewEncoding) {
-                return;
-            }
-            const pending: PendingPreviewEncoding = { pageNumber: image.pageNumber, generation: this._previewGeneration, image };
-            this._pendingPreviewEncoding = pending;
-            // Canvas readback can occupy more than a frame. Allow the first paint and immediate input to finish.
-            const frame = requestAnimationFrame(() => {
-                const timer = window.setTimeout(() => { void this._encodePreview(pending); }, PREVIEW_SNAPSHOT_DELAY_MS);
-                pending.cancelStart = () => window.clearTimeout(timer);
-            });
-            pending.cancelStart = () => cancelAnimationFrame(frame);
-        }
-
-        async _encodePreview(pending: PendingPreviewEncoding): Promise<void> {
-            pending.cancelStart = undefined;
-            const { generation, pageNumber, image } = pending;
-            const { canvas } = image;
-            try {
-                const blob = await canvasToPngBlob(canvas);
-                if (this._previewGeneration !== generation || (this._previewCache.get(pageNumber)?.pixelWidth ?? 0) > canvas.width) {
-                    return;
-                }
-                const encodedPreview = {
-                    pageNumber,
-                    blob,
-                    pixelWidth: image.pixelWidth,
-                    pixelHeight: image.pixelHeight,
-                    maxPixelWidth: image.maxPixelWidth,
-                    viewport: image.viewport,
-                    crop: image.crop
-                };
-                this._rememberImagePreview(encodedPreview);
-            } catch (error) {
-                console.warn("Failed to cache PDF link image preview.", error);
-            } finally {
-                this._pendingPreviewEncoding = null;
-                this._releasePreviewCanvas(image);
-            }
-        }
-
-        _cancelScheduledEncoding(): void {
-            const pending = this._pendingPreviewEncoding;
-            if (pending?.cancelStart) {
-                pending.cancelStart();
-                this._pendingPreviewEncoding = null;
-                this._releasePreviewCanvas(pending.image);
-            }
-        }
-
-        _getCachedImagePreview(pageNumber: number): ImagePreview | undefined {
-            const cached = getCachedEntry(this._previewCache, pageNumber);
-            const pending = this._pendingPreviewEncoding;
-            if (pending?.pageNumber === pageNumber && pending.generation === this._previewGeneration
-                && (!cached || pending.image.pixelWidth > cached.pixelWidth)) {
-                return pending.image;
-            }
-            return cached;
-        }
-
-        _getPageTextContent(pageNumber: number): Promise<PdfJsTextContent> {
-            return getCachedPromise(this._textContentCache, pageNumber, () => (
-                this._pdfDocument!.getPage(pageNumber).then(page => page.getTextContent())
-            ));
         }
 
         _getPreviewDisplayWidth(): number {
@@ -1125,88 +811,12 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             return Math.max(1, Math.min(MAX_PREVIEW_DISPLAY_WIDTH, window.innerWidth - PREVIEW_VIEWPORT_MARGIN));
         }
 
-        _rememberImagePreview(image: CachedImagePreview): void {
-            if (image.blob.size > MAX_PREVIEW_CACHE_BYTES) {
-                return;
-            }
-            this._evictImagePreview(image.pageNumber);
-            this._previewCache.set(image.pageNumber, image);
-            this._previewCacheBytes += image.blob.size;
-            while (this._previewCache.size > MAX_PREVIEW_CACHE_ENTRIES
-                || this._previewCacheBytes > MAX_PREVIEW_CACHE_BYTES) {
-                this._evictImagePreview(this._previewCache.keys().next().value!);
-            }
-        }
-
-        _evictImagePreview(pageNumber: number): void {
-            const image = this._previewCache.get(pageNumber);
-            if (!image) {
-                return;
-            }
-            this._previewCache.delete(pageNumber);
-            this._previewCacheBytes -= image.blob.size;
-            if (image !== this._displayedImage) {
-                releaseDecodedImage(image);
-            }
-        }
-
-        _releaseDecodedPreviews(): void {
-            if (this._decodedPreviewIdleTimer !== null) {
-                clearTimeout(this._decodedPreviewIdleTimer);
-                this._decodedPreviewIdleTimer = null;
-            }
-            for (const image of this._previewCache.values()) {
-                releaseDecodedImage(image);
-            }
-        }
-
-        _clearPreviewCache(): void {
-            this._previewGeneration++;
-            this._cancelScheduledEncoding();
-            this._releaseDecodedPreviews();
-            this._previewCache.clear();
-            this._previewCacheBytes = 0;
-        }
-
-        _releasePreviewCanvas(image: CanvasPreview): void {
-            if (image.canvas.isConnected || this._pendingPreviewEncoding?.image === image) {
-                return;
-            }
-            image.canvas.width = image.canvas.height = 0;
-        }
-
         _cancelActiveRenderTask(): void {
             if (!this._activeRenderTask) {
                 return;
             }
             this._activeRenderTask.cancel();
             this._activeRenderTask = null;
-        }
-
-        async _getPageTextBounds(pageNumber: number, viewport: PdfJsViewport): Promise<TextBounds | null> {
-            const textContent = await this._getPageTextContent(pageNumber);
-            let minX = Infinity;
-            let maxX = -Infinity;
-            for (const item of textContent.items) {
-                if (typeof item.str !== "string"
-                    || !item.str.trim()
-                    || !Array.isArray(item.transform)
-                    || typeof item.width !== "number") {
-                    continue;
-                }
-                const transform = pdfjsLib.Util.transform(viewport.transform, item.transform);
-                const x = transform[4];
-                const width = Math.abs(item.width * viewport.scale);
-                minX = Math.min(minX, x);
-                maxX = Math.max(maxX, x + width);
-            }
-            if (!Number.isFinite(minX) || !Number.isFinite(maxX) || maxX <= minX) {
-                return null;
-            }
-            return {
-                left: clamp(minX - TEXT_BOUND_PADDING_PX, 0, viewport.width),
-                right: clamp(maxX + TEXT_BOUND_PADDING_PX, 0, viewport.width)
-            };
         }
 
         _clearAllOverlays(): void {
@@ -1251,99 +861,10 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
         };
     }
 
-    function getDestinationPosition(destArray: unknown[]): { x: number | null; y: number | null } {
-        const kind = (destArray[1] as { name?: string } | undefined)?.name;
-        if (kind === "XYZ") {
-            return { x: numberOrNull(destArray[2]), y: numberOrNull(destArray[3]) };
-        }
-        if (kind === "FitH" || kind === "FitBH") {
-            return { x: null, y: numberOrNull(destArray[2]) };
-        }
-        if (kind === "FitV" || kind === "FitBV") {
-            return { x: numberOrNull(destArray[2]), y: null };
-        }
-        if (kind === "FitR") {
-            return { x: numberOrNull(destArray[2]), y: numberOrNull(destArray[5]) };
-        }
-        return { x: null, y: null };
-    }
-
-    function destinationPoint({ pdfX, pdfY }: ResolvedDestination, viewport: PdfJsViewport) {
-        const [x, y] = viewport.convertToViewportPoint(pdfX ?? 0, pdfY ?? 0);
-        const [a, b, c, d] = viewport.transform;
-        return {
-            x: (pdfX === null && a !== 0) || (pdfY === null && c !== 0) ? null : x,
-            y: (pdfX === null && b !== 0) || (pdfY === null && d !== 0) ? null : y
-        };
-    }
-
-    function numberOrNull(value: unknown): number | null {
-        return typeof value === "number" ? value : null;
-    }
-
-    function textPreviewKey(destination: ResolvedDestination): string {
-        return `${destination.pageNumber}:${destination.pdfX}:${destination.pdfY}:${destination.name ?? ""}`;
-    }
-
-    function getCachedPageNumber(pdfDocument: PdfJsDocument | null, destRef: object): number | null {
-        return typeof pdfDocument?.cachedPageNumber === "function"
-            ? pdfDocument.cachedPageNumber(destRef)
-            : null;
-    }
-
-    function positionedText(items: PdfJsTextItem[], viewport: PdfJsViewport): MeasuredTextRow[] {
-        const rows: MeasuredTextRow[] = [];
-        for (const item of items) {
-            if (typeof item.str !== "string" || !item.str.trim() || !Array.isArray(item.transform)) {
-                continue;
-            }
-            const transform = pdfjsLib.Util.transform(viewport.transform, item.transform);
-            rows.push({
-                text: item.str,
-                x: transform[4],
-                width: Math.abs((item.width ?? 0) * viewport.scale),
-                height: Math.hypot(transform[2], transform[3]),
-                y: transform[5]
-            });
-        }
-        return rows;
-    }
-
-    function getPreviewCrop(viewport: PdfJsViewport, textBounds: TextBounds | null): PreviewCrop {
-        const fallbackMargin = viewport.width * PREVIEW_MARGIN_FALLBACK_RATIO;
-        let left = fallbackMargin;
-        let right = viewport.width - fallbackMargin;
-        if (textBounds) {
-            const leftMargin = textBounds.left;
-            const rightMargin = viewport.width - textBounds.right;
-            // Symmetric cropping must retain the wider side of asymmetric content.
-            const balancedMargin = Math.min(leftMargin, rightMargin);
-            left = balancedMargin;
-            right = viewport.width - balancedMargin;
-        }
-        return {
-            left,
-            top: 0,
-            width: Math.max(1, right - left),
-            height: viewport.height
-        };
-    }
-
-    function scalePreviewCrop(crop: PreviewCrop, scale: number): PreviewCrop {
-        return {
-            left: crop.left * scale,
-            top: crop.top * scale,
-            width: crop.width * scale,
-            height: crop.height * scale
-        };
-    }
-
-    function escapeHtml(value: unknown): string {
-        return String(value)
-            .replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;")
-            .replace(/"/g, "&quot;");
+    function popupPart(name: string): HTMLDivElement {
+        const element = document.createElement("div");
+        element.className = `academic-citation-popup__${name}`;
+        return element;
     }
 
     function clamp(value: number, min: number, max: number): number {
@@ -1356,71 +877,6 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
         const top = pageRect.top + rect.top;
         const bottom = top + rect.height;
         return x >= left && x <= right && y >= top && y <= bottom;
-    }
-
-    function normalizeResolutionScale(value: unknown): number {
-        if (value === 0 || typeof value !== "number" || !Number.isFinite(value)) {
-            return DEFAULT_RESOLUTION_SCALE;
-        }
-        return clamp(value, MIN_RESOLUTION_SCALE, MAX_RESOLUTION_SCALE);
-    }
-
-    function getCachedEntry<K, V>(cache: Map<K, V>, key: K): V | undefined {
-        const value = cache.get(key);
-        if (value !== undefined) {
-            cache.delete(key);
-            cache.set(key, value);
-        }
-        return value;
-    }
-
-    function rememberBoundedEntry<K, V>(cache: Map<K, V>, key: K, value: V, maximumEntries: number): void {
-        cache.delete(key);
-        cache.set(key, value);
-        while (cache.size > maximumEntries) {
-            const oldestKey = cache.keys().next().value;
-            if (oldestKey === undefined) {
-                return;
-            }
-            cache.delete(oldestKey);
-        }
-    }
-
-    function getCachedPromise<T>(cache: Map<number, Promise<T>>, pageNumber: number, load: () => Promise<T>): Promise<T> {
-        const cached = getCachedEntry(cache, pageNumber);
-        if (cached) {
-            return cached;
-        }
-        const promise = load();
-        rememberBoundedEntry(cache, pageNumber, promise, MAX_DOCUMENT_CACHE_ENTRIES);
-        void promise.catch(() => {
-            if (cache.get(pageNumber) === promise) {
-                cache.delete(pageNumber);
-            }
-        });
-        return promise;
-    }
-
-    function releaseDecodedImage(image: CachedImagePreview): void {
-        if (!image.element) {
-            return;
-        }
-        const url = image.element.src;
-        image.element.removeAttribute("src");
-        image.element = undefined;
-        URL.revokeObjectURL(url);
-    }
-
-    function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
-        return new Promise((resolve, reject) => {
-            canvas.toBlob(blob => {
-                if (blob) {
-                    resolve(blob);
-                } else {
-                    reject(new Error("Could not encode the PDF link preview image."));
-                }
-            }, "image/png");
-        });
     }
 
     function isRenderingCancelled(error: unknown): boolean {
@@ -1454,18 +910,18 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
             }
         ];
 
-        let best: (PopupPlacement & { score: number }) | null = null;
+        let best = candidates[0], bestScore = -Infinity;
         for (const candidate of candidates) {
             const score = scorePlacement(candidate, popupRect, margin);
-            const clamped = {
-                left: clamp(candidate.left, margin, Math.max(margin, maxLeft)),
-                top: clamp(candidate.top, margin, Math.max(margin, maxTop))
-            };
-            if (!best || score > best.score) {
-                best = { ...clamped, score };
+            if (score > bestScore) {
+                best = candidate;
+                bestScore = score;
             }
         }
-        return best || { left: margin, top: margin };
+        return {
+            left: clamp(best.left, margin, Math.max(margin, maxLeft)),
+            top: clamp(best.top, margin, Math.max(margin, maxTop))
+        };
     }
 
     function scorePlacement(position: PopupPlacement, popupRect: DOMRect, margin: number): number {
@@ -1483,21 +939,7 @@ import { extractPreviewText, type MeasuredTextRow } from "./citationPreviewLines
         return visibleWidth * visibleHeight - overflow * 10000;
     }
 
-    let initializationStarted = false;
-    function startInitialization(): void {
-        const app = pdfjsAdapter.getApplication();
-        if (initializationStarted || !app) {
-            return;
-        }
-        initializationStarted = true;
-        void app.initializedPromise.then(() => {
-            new CitationPreviewController(app).initialize();
-        }).catch(error => {
-            console.error("Failed to initialize Academic PDF citation preview layer.", error);
-        });
-    }
-
-    startInitialization();
-    document.addEventListener("webviewerloaded", startInitialization, { once: true });
-    window.addEventListener("load", startInitialization, { once: true });
+    void pdfjsAdapter.whenInitialized().then(app => new CitationPreviewController(app).initialize()).catch(error => {
+        console.error("Failed to initialize Academic PDF citation preview layer.", error);
+    });
 }());

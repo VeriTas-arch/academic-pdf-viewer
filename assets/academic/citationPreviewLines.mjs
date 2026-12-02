@@ -1,22 +1,32 @@
-import { findMarginNumbers } from "./marginNumbers.mjs";
+import { findMarginNumbers, hasPotentialMarginNumbers } from "./marginNumbers.mjs";
 const entryLabel = /^(?:\[(\d{1,4})\]|(\d{1,4})([.)])(?=\s|$))/u;
 export function extractPreviewText(rows, y, options, destinationName) {
-    const runs = rows.map(row => ({
-        text: row.text.trim(), row,
-        rect: { top: row.y - row.height, left: row.x, right: row.x + row.width, height: row.height }
-    }));
-    const margins = findMarginNumbers(runs);
-    const body = runs.filter(run => !margins.has(run)).map(run => run.row);
-    const namedCitation = /^(?:cite|bib)[.:_-]/i.test(destinationName ?? "");
-    // Named figures, equations and sections can legitimately start with a number.
-    const namedContext = /^(?:fig(?:ure)?|tab(?:le)?|eq(?:uation)?|(?:sub)*section|chapter|appendix|page)(?:[.:*_-]|$)/i.test(destinationName ?? "");
-    if (y !== null && typeof options.targetX === "number" && !namedContext) {
-        const text = numberedEntry(body, y, options.targetX, options.textRadiusPx, namedCitation);
-        if (text) {
-            return text;
+    return preparePageExcerpts(rows)(y, options, destinationName);
+}
+export function preparePageExcerpts(rows) {
+    let body = rows;
+    if (hasPotentialMarginNumbers(rows, row => row.text.trim())) {
+        const runs = rows.map(row => ({
+            text: row.text.trim(), row,
+            rect: { top: row.y - row.height, left: row.x, right: row.x + row.width, height: row.height }
+        }));
+        const margins = findMarginNumbers(runs);
+        if (margins.size) {
+            body = runs.filter(run => !margins.has(run)).map(run => run.row);
         }
     }
-    return collectNearbyLinesFromRows(body, y, options).slice(0, 4).join(" ");
+    return (y, options, destinationName) => {
+        const namedCitation = /^(?:cite|bib)[.:_-]/i.test(destinationName ?? "");
+        // Named figures, equations and sections can legitimately start with a number.
+        const namedContext = /^(?:fig(?:ure)?|tab(?:le)?|eq(?:uation)?|(?:sub)*section|chapter|appendix|page)(?:[.:*_-]|$)/i.test(destinationName ?? "");
+        if (y !== null && typeof options.targetX === "number" && !namedContext) {
+            const text = numberedEntry(body, y, options.targetX, options.textRadiusPx, namedCitation);
+            if (text) {
+                return text;
+            }
+        }
+        return collectNearbyLinesFromRows(body, y, options).slice(0, 4).join(" ");
+    };
 }
 function numberedEntry(rows, y, x, radius, namedCitation) {
     const nearby = rows.filter(row => row.y >= y - 2 && row.y <= y + radius);

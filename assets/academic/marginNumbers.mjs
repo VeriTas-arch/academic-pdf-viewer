@@ -1,3 +1,14 @@
+export const marginNumberCandidate = /^\d+$/;
+const minimumSequence = 3;
+export function hasPotentialMarginNumbers(items, textOf) {
+    let count = 0;
+    for (const item of items) {
+        if (marginNumberCandidate.test(textOf(item)) && ++count === minimumSequence) {
+            return true;
+        }
+    }
+    return false;
+}
 export function findMarginNumbers(runs) {
     // A margin label must sit outside the text, in smaller type, and belong
     // to a vertically aligned sequence. An isolated number may be body text.
@@ -20,7 +31,7 @@ export function findMarginNumbers(runs) {
         let sequence = [];
         let hasProse = false;
         const finish = () => {
-            if (hasProse && sequence.length >= 3) {
+            if (hasProse && sequence.length >= minimumSequence) {
                 sequence.forEach(run => margins.add(run));
             }
             sequence = [];
@@ -29,7 +40,7 @@ export function findMarginNumbers(runs) {
         for (const row of rows) {
             const number = side === "left" ? row[0] : row.at(-1);
             const neighbor = side === "left" ? row[1] : row.at(-2);
-            if (!neighbor || !/^\d+$/.test(number.text) || number.rect.height > neighbor.rect.height * 0.82) {
+            if (!neighbor || !marginNumberCandidate.test(number.text) || number.rect.height > neighbor.rect.height * 0.82) {
                 continue;
             }
             const gap = side === "left" ? neighbor.rect.left - number.rect.right : number.rect.left - neighbor.rect.right;

@@ -1,8 +1,18 @@
-"use strict";
+var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {
+    if (typeof path === "string" && /^\.\.?\//.test(path)) {
+        return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function (m, tsx, d, ext, cm) {
+            return tsx ? preserveJsx ? ".jsx" : ".js" : d && (!ext || !cm) ? m : (d + ext + "." + cm.toLowerCase() + "js");
+        });
+    }
+    return path;
+};
+import { isSidebarView, PDF_RANGE_CHUNK_BYTES } from "../shared/protocol.js";
+import { subscribe, vscodeApi } from "./extensionMessages.js";
+import { createPdfRangeTransport } from "./pdfRangeTransport.js";
+import { clearSyncTexTarget, SyncTexForwardController } from "./synctex.js";
 (function () {
     const openError = "Unable to open the PDF. Use PDF: Reload to try again.";
-    function configureViewerOptions(targetWindow, config) {
-        const options = targetWindow.PDFViewerApplicationOptions;
+    function configureViewerOptions(options) {
         if (!options) {
             return false;
         }
@@ -14,12 +24,9 @@
         options.set("annotationEditorMode", pdfjsLib.AnnotationEditorType.DISABLE);
         options.set("enableComment", false);
         options.set("enableSignatureEditor", false);
-        options.set("cMapUrl", config.cMapUrl);
-        options.set("iccUrl", config.iccUrl);
-        options.set("imageResourcesPath", config.imageResourcesPath);
-        options.set("standardFontDataUrl", config.standardFontDataUrl);
-        options.set("wasmUrl", config.wasmUrl);
-        options.set("workerSrc", config.workerSrc);
+        for (const name of ["cMapUrl", "iccUrl", "imageResourcesPath", "standardFontDataUrl", "wasmUrl", "workerSrc"]) {
+            options.set(name, config[name]);
+        }
         options.set("cursorToolOnLoad", 0);
         options.set("scrollModeOnLoad", 0);
         options.set("spreadModeOnLoad", 0);
@@ -69,173 +76,6 @@
             container.scrollTop = state.scrollTop;
         }
     }
-    let syncTexTargetMarker = null;
-    let syncTexTargetTimer = null;
-    function clearSyncTexTarget() {
-        syncTexTargetMarker?.remove();
-        syncTexTargetMarker = null;
-        if (syncTexTargetTimer !== null) {
-            window.clearTimeout(syncTexTargetTimer);
-            syncTexTargetTimer = null;
-        }
-    }
-    function toSyncTexViewportBox(pageView, viewBox, userUnit, targetBox) {
-        const right = targetBox.x + targetBox.width;
-        const bottom = targetBox.y + targetBox.height;
-        if (!Number.isFinite(right) || !Number.isFinite(bottom)) {
-            return undefined;
-        }
-        const viewportPoints = [
-            [targetBox.x, targetBox.y],
-            [right, targetBox.y],
-            [targetBox.x, bottom],
-            [right, bottom],
-        ].map(([x, y]) => pageView.viewport.convertToViewportPoint(viewBox[0] + x / userUnit, viewBox[3] - y / userUnit));
-        if (!viewportPoints.every(point => point.length >= 2 && point.slice(0, 2).every(Number.isFinite))) {
-            return undefined;
-        }
-        const xCoordinates = viewportPoints.map(point => point[0]);
-        const yCoordinates = viewportPoints.map(point => point[1]);
-        const left = Math.min(...xCoordinates);
-        const top = Math.min(...yCoordinates);
-        const width = Math.max(...xCoordinates) - left;
-        const height = Math.max(...yCoordinates) - top;
-        return width > 0 && height > 0 ? { left, top, width, height } : undefined;
-    }
-    function showSyncTexTarget(pageView, viewportX, viewportY, targetBox) {
-        clearSyncTexTarget();
-        const marker = document.createElement("div");
-        marker.className = "academicPdfSyncTexTarget";
-        marker.setAttribute("aria-hidden", "true");
-        marker.style.position = "absolute";
-        marker.dataset.synctexTarget = targetBox ? "box" : "point";
-        if (targetBox) {
-            const verticalMargin = 3;
-            const top = Math.max(0, targetBox.top - verticalMargin);
-            const bottom = Math.min(pageView.viewport.height, targetBox.top + targetBox.height + verticalMargin);
-            marker.style.left = `${targetBox.left / pageView.viewport.width * 100}%`;
-            marker.style.top = `${top / pageView.viewport.height * 100}%`;
-            marker.style.width = `${targetBox.width / pageView.viewport.width * 100}%`;
-            marker.style.height = `${(bottom - top) / pageView.viewport.height * 100}%`;
-        }
-        else {
-            marker.style.left = `${viewportX / pageView.viewport.width * 100}%`;
-            marker.style.top = `${viewportY / pageView.viewport.height * 100}%`;
-            marker.style.width = "32px";
-            marker.style.height = "18px";
-            marker.style.transform = "translate(-50%, -50%)";
-        }
-        marker.style.boxSizing = "border-box";
-        marker.style.border = "2px solid var(--vscode-editorInfo-foreground, #3794ff)";
-        marker.style.borderRadius = "4px";
-        marker.style.background = "rgba(55, 148, 255, 0.1)";
-        marker.style.boxShadow = "0 0 0 3px rgba(55, 148, 255, 0.1), 0 0 8px rgba(55, 148, 255, 0.35)";
-        marker.style.opacity = "0.65";
-        marker.style.pointerEvents = "none";
-        marker.style.zIndex = "20";
-        pageView.div.appendChild(marker);
-        marker.animate([
-            { opacity: 0.3 },
-            { opacity: 0.75 },
-            { opacity: 0.65 },
-        ], {
-            duration: 700,
-            easing: "ease-out",
-            iterations: 2,
-        });
-        syncTexTargetMarker = marker;
-        syncTexTargetTimer = window.setTimeout(() => {
-            if (syncTexTargetMarker === marker) {
-                marker.remove();
-                syncTexTargetMarker = null;
-            }
-            syncTexTargetTimer = null;
-        }, 4000);
-    }
-    /** Navigates to a SyncTeX location without changing the current zoom. */
-    async function applySyncTexForward(message, application, isCurrentLoad) {
-        await application.initializedPromise;
-        const viewer = application.pdfViewer;
-        if (!viewer || !application.pdfDocument || !isCurrentLoad()) {
-            return false;
-        }
-        const pdfDocument = application.pdfDocument;
-        await viewer.pagesPromise;
-        if (!isCurrentLoad()
-            || application.pdfDocument !== pdfDocument
-            || message.pageNumber > pdfDocument.numPages
-            || message.pageNumber > viewer.pagesCount) {
-            return false;
-        }
-        const pageView = viewer.getPageView(message.pageNumber - 1);
-        if (!pageView) {
-            return false;
-        }
-        let pageViewUpdated = false;
-        if (!pageView.pdfPage) {
-            const pdfPage = await pdfDocument.getPage(message.pageNumber);
-            if (!isCurrentLoad() || application.pdfDocument !== pdfDocument) {
-                return false;
-            }
-            if (!pageView.pdfPage) {
-                pageView.setPdfPage(pdfPage);
-                pageViewUpdated = true;
-            }
-        }
-        if (pageViewUpdated) {
-            await new Promise(resolve => requestAnimationFrame(() => resolve()));
-        }
-        const viewBox = pageView.viewport.viewBox;
-        if (!viewBox
-            || viewBox.length < 4
-            || !viewBox.slice(0, 4).every(Number.isFinite)) {
-            return false;
-        }
-        const userUnit = Number.isFinite(pageView.viewport.userUnit) && pageView.viewport.userUnit > 0
-            ? pageView.viewport.userUnit
-            : 1;
-        const pdfX = viewBox[0] + message.x / userUnit;
-        const pdfY = viewBox[3] - message.y / userUnit;
-        const [viewportX, viewportY] = pageView.viewport.convertToViewportPoint(pdfX, pdfY);
-        const viewportTargetBox = message.targetBox
-            ? toSyncTexViewportBox(pageView, viewBox, userUnit, message.targetBox)
-            : undefined;
-        if (!Number.isFinite(pdfX)
-            || !Number.isFinite(pdfY)
-            || !Number.isFinite(viewportX)
-            || !Number.isFinite(viewportY)
-            || !Number.isFinite(pageView.viewport.width)
-            || pageView.viewport.width <= 0
-            || !Number.isFinite(pageView.viewport.height)
-            || pageView.viewport.height <= 0
-            || !isCurrentLoad()
-            || application.pdfDocument !== pdfDocument) {
-            return false;
-        }
-        viewer.scrollPageIntoView({
-            pageNumber: message.pageNumber,
-            destArray: [
-                null,
-                { name: "XYZ" },
-                pdfX,
-                pdfY,
-                null,
-            ],
-            allowNegativeOffset: true,
-            ignoreDestinationZoom: true,
-            center: "both",
-        });
-        // Prevent a following auto-zoom resize from restoring PDF.js's stale location.
-        viewer.update();
-        showSyncTexTarget(pageView, viewportX, viewportY, viewportTargetBox);
-        return true;
-    }
-    function isSidebarView(value) {
-        return value === "pages"
-            || value === "outline"
-            || value === "attachments"
-            || value === "layers";
-    }
     const value = document.getElementById("pdf-preview-config")?.getAttribute("data-config");
     if (!value) {
         throw new Error("Could not load the PDF viewer configuration.");
@@ -243,10 +83,9 @@
     const config = window.academicViewerConfiguration = JSON.parse(value);
     const firstPageMeasure = "Academic PDF Viewer: first page";
     const pdfjsAdapter = window.academicPdfJsAdapter;
-    const { post, subscribe } = window.academicExtensionMessages;
     const releaseUnopenedRange = (message) => {
         if (message?.type === "document.loadRange") {
-            post({ type: "document.rangeClose", loadId: message.loadId });
+            vscodeApi.postMessage({ type: "document.rangeClose", loadId: message.loadId });
         }
     };
     let handleHostMessage;
@@ -294,7 +133,7 @@
                 return;
             }
             console.warn("Could not start the bundled PDF worker. Falling back to PDF.js's main-thread worker.", error);
-            await import(localWorkerSrc);
+            await import(__rewriteRelativeImportExtension(localWorkerSrc));
         }
     };
     const workerSourceReady = prepareWorkerSource().catch((error) => ({ error }));
@@ -313,7 +152,7 @@
     const configureOnViewerLoaded = (event) => {
         const detail = event.detail;
         const target = detail?.source ?? window;
-        configureViewerOptions(target, config);
+        configureViewerOptions(target.PDFViewerApplicationOptions);
         if (target.PDFViewerApplication) {
             // PDF.js binds this handler at startup for Save, SaveAs actions and close.
             target.PDFViewerApplication.downloadOrSave = () => Promise.resolve();
@@ -337,18 +176,9 @@
         if (workerFailure) {
             throw workerFailure.error;
         }
-        if (!configureViewerOptions(window, config)) {
+        if (!configureViewerOptions(window.PDFViewerApplicationOptions)) {
             throw new Error("PDF.js viewer options are unavailable.");
         }
-        const loadOptions = {
-            isEvalSupported: false,
-            useWorkerFetch: false,
-            cMapUrl: config.cMapUrl,
-            cMapPacked: true,
-            iccUrl: config.iccUrl,
-            standardFontDataUrl: config.standardFontDataUrl,
-            wasmUrl: config.wasmUrl
-        };
         let firstPageStart;
         let defaultSidebar = isSidebarView(config.defaultSidebar)
             ? config.defaultSidebar
@@ -424,27 +254,25 @@
             pdfjsAdapter.setSidebarView(defaultSidebar);
         });
         let latestDocumentLoadId = 0;
-        let completedDocumentLoadId = 0;
-        let completedDocumentAvailable = false;
+        let documentAvailable;
         let pendingDocumentLoad = null;
-        let documentLoadDrain = null;
+        let loadingDocuments = false;
         let documentLoadStartFrame = null;
         let rangeTransport;
-        let rangeClosing;
+        let documentClosing;
         let cancelLoadWait;
         let replacementView = null;
-        const closeRangedDocument = () => {
-            if (rangeClosing || !rangeTransport) {
+        const interruptDocumentLoad = () => {
+            cancelLoadWait?.();
+            if (documentClosing || (!application.pdfLoadingTask && !rangeTransport)) {
                 return;
             }
-            const closing = rangeTransport;
-            cancelLoadWait?.();
-            rangeClosing = application.close().catch(error => {
-                console.error("Could not close the PDF range loading task.", error);
-            }).finally(() => {
-                closing.range.abort();
+            const closingRange = rangeTransport;
+            documentClosing = application.close().finally(() => {
+                closingRange?.abort();
                 rangeTransport = undefined;
             });
+            void documentClosing.catch(error => console.error("Could not close the PDF viewer.", error));
         };
         lifetime.signal.addEventListener("abort", () => {
             releaseUnopenedRange(pendingDocumentLoad);
@@ -452,123 +280,64 @@
             if (documentLoadStartFrame !== null) {
                 cancelAnimationFrame(documentLoadStartFrame);
             }
-            cancelLoadWait?.();
-            rangeTransport?.range.abort();
-            if (application.pdfLoadingTask) {
-                void application.close().catch(error => console.error("Could not close the PDF viewer.", error));
-            }
+            rangeTransport?.abort();
+            interruptDocumentLoad();
         }, { once: true });
         application.eventBus.on("find", event => {
             rangeTransport?.setSearchPrefetch(typeof event.query === "string" && event.query.length > 0);
         });
         application.eventBus.on("findbarclose", () => rangeTransport?.setSearchPrefetch(false));
-        let pendingSyncTexForward = null;
-        let syncTexForwardDrain = null;
-        const isSameSyncTexForward = (first, second) => first?.requestId === second.requestId && first.loadId === second.loadId;
-        const postSyncTexForwardResult = (message, status) => {
-            post({ type: "synctex.forwardResult", requestId: message.requestId, loadId: message.loadId, status });
-        };
-        const rejectPendingSyncTexForward = () => {
-            if (!pendingSyncTexForward) {
-                return;
+        const syncTex = new SyncTexForwardController(application, loadId => {
+            if (lifetime.signal.aborted || loadId < latestDocumentLoadId) {
+                return false;
             }
-            const message = pendingSyncTexForward;
-            pendingSyncTexForward = null;
-            postSyncTexForwardResult(message, "rejected");
-        };
-        const drainSyncTexForward = () => {
-            if (syncTexForwardDrain
-                || !pendingSyncTexForward
-                || pendingSyncTexForward.loadId !== completedDocumentLoadId) {
-                return;
-            }
-            const message = pendingSyncTexForward;
-            const drain = (async () => {
-                let applied = false;
-                if (completedDocumentAvailable) {
-                    try {
-                        applied = await applySyncTexForward(message, application, () => isSameSyncTexForward(pendingSyncTexForward, message)
-                            && latestDocumentLoadId === message.loadId
-                            && completedDocumentLoadId === message.loadId
-                            && completedDocumentAvailable);
-                    }
-                    catch (error) {
-                        console.error("Failed to apply SyncTeX location.", error);
-                    }
-                }
-                if (!isSameSyncTexForward(pendingSyncTexForward, message)) {
-                    return;
-                }
-                pendingSyncTexForward = null;
-                postSyncTexForwardResult(message, applied ? "applied" : "rejected");
-            })();
-            syncTexForwardDrain = drain;
-            void drain.finally(() => {
-                if (syncTexForwardDrain !== drain) {
-                    return;
-                }
-                syncTexForwardDrain = null;
-                drainSyncTexForward();
-            });
-        };
+            return loadId === latestDocumentLoadId ? documentAvailable : undefined;
+        });
         const completeDocumentLoad = (message, available) => {
             if (message.loadId !== latestDocumentLoadId) {
                 return;
             }
-            completedDocumentLoadId = message.loadId;
-            completedDocumentAvailable = available;
+            documentAvailable = available;
+            replacementView = null;
             window.dispatchEvent(new CustomEvent("academic-pdf-document-loaded", {
                 detail: { loadId: message.loadId, fingerprint: message.fingerprint, available },
             }));
-            drainSyncTexForward();
-        };
-        const queueSyncTexForward = (message) => {
-            if (message.loadId < latestDocumentLoadId) {
-                postSyncTexForwardResult(message, "rejected");
-                return;
-            }
-            if (!isSameSyncTexForward(pendingSyncTexForward, message)) {
-                rejectPendingSyncTexForward();
-            }
-            pendingSyncTexForward = message;
-            drainSyncTexForward();
+            syncTex.update();
         };
         const isLatestDocumentLoad = (message) => (!lifetime.signal.aborted && message.loadId === latestDocumentLoadId);
         const processDocumentLoad = async (message) => {
             const startedAt = performance.now();
-            if (!isLatestDocumentLoad(message)) {
+            const isCurrent = () => isLatestDocumentLoad(message);
+            if (!isCurrent()) {
                 releaseUnopenedRange(message);
                 return;
             }
-            const preservedState = message.preserveView ? replacementView ?? captureViewerState(application) : null;
-            replacementView = null;
-            if (rangeClosing) {
-                await rangeClosing;
-                rangeClosing = undefined;
-            }
-            else if (application.pdfLoadingTask) {
-                // Recheck the load after closing the old document, before open can create another Worker.
+            if (documentClosing) {
                 try {
-                    await application.close();
+                    await documentClosing;
                 }
                 catch (error) {
                     releaseUnopenedRange(message);
                     throw error;
                 }
+                finally {
+                    documentClosing = undefined;
+                }
             }
-            if (!isLatestDocumentLoad(message)) {
+            if (!isCurrent()) {
                 releaseUnopenedRange(message);
                 return;
             }
             if (message.type === "document.load" && message.data.byteLength === 0) {
-                showDocumentState(message.isEmptyRevision ? "This file does not exist in this revision." : openError);
+                showDocumentState(message.isMissingRevision ? "This file does not exist in this revision." : openError);
                 completeDocumentLoad(message, false);
                 return;
             }
+            const preservedState = replacementView;
             showDocumentState(null);
             const oldLoad = application.load;
             application.load = function (pdfDocument) {
-                if (isLatestDocumentLoad(message)) {
+                if (isCurrent()) {
                     firstPageStart = startedAt;
                 }
                 pdfjsAdapter.setDocumentFingerprint(pdfDocument, message.fingerprint);
@@ -576,57 +345,52 @@
                 pdfjsAdapter.coordinateHistoryWrites(this);
                 return result;
             };
-            let resolveDocumentInit;
-            const documentInitPromise = new Promise(resolve => { resolveDocumentInit = resolve; });
+            const documentInit = Promise.withResolvers();
             // Init can reject before application.open() settles.
-            void documentInitPromise.catch(() => undefined);
+            void documentInit.promise.catch(() => undefined);
             const onDocumentInit = () => {
                 application.eventBus.off("documentinit", onDocumentInit);
-                resolveDocumentInit(restoreViewerState(application, preservedState, () => isLatestDocumentLoad(message)));
+                documentInit.resolve(restoreViewerState(application, preservedState, isCurrent));
             };
             application.eventBus.on("documentinit", onDocumentInit);
-            let input = { data: new Uint8Array(message.data), filename: message.filename };
-            const interrupted = new Promise(resolve => { cancelLoadWait = () => resolve(false); });
-            const waitForLoadStep = (promise) => Promise.race([promise.then(() => true), interrupted]);
+            const interrupted = Promise.withResolvers();
+            cancelLoadWait = () => interrupted.resolve(false);
+            const waitForLoadStep = (promise) => Promise.race([promise.then(isCurrent), interrupted.promise]);
             try {
+                let input;
                 if (message.type === "document.loadRange") {
-                    rangeTransport = window.createAcademicPdfRangeTransport(message, error => {
-                        if (isLatestDocumentLoad(message)) {
+                    rangeTransport = createPdfRangeTransport(message, error => {
+                        if (isCurrent()) {
                             showDocumentState("Unable to read the PDF. Use PDF: Reload to try again.");
                             console.error("Could not read the PDF range.", error);
                             completeDocumentLoad(message, false);
+                            interruptDocumentLoad();
                         }
-                        closeRangedDocument();
                     });
-                    input = { range: rangeTransport.range, rangeChunkSize: 64 * 1024, disableStream: true, disableAutoFetch: true };
+                    input = { range: rangeTransport, rangeChunkSize: PDF_RANGE_CHUNK_BYTES, disableStream: true, disableAutoFetch: true };
                 }
-                if (!await waitForLoadStep(application.open({ ...input, ...loadOptions }))) {
-                    return;
+                else {
+                    input = { data: new Uint8Array(message.data), filename: message.filename };
                 }
-                if (!isLatestDocumentLoad(message) || !await waitForLoadStep(documentInitPromise) || !isLatestDocumentLoad(message)) {
-                    return;
-                }
-                if (!await waitForLoadStep(application.pdfViewer.pagesPromise)) {
+                if (!await waitForLoadStep(application.open({ ...input, ...pdfjsAdapter.documentOptions }))
+                    || !await waitForLoadStep(documentInit.promise)
+                    || !await waitForLoadStep(application.pdfViewer.pagesPromise)) {
                     return;
                 }
                 await new Promise(resolve => requestAnimationFrame(() => resolve()));
-                if (!isLatestDocumentLoad(message)) {
-                    return;
-                }
                 // Heterogeneous pages can make PDF.js correct its initial view
                 // after documentinit, so reassert the preserved state once settled.
-                await restoreViewerState(application, preservedState, () => isLatestDocumentLoad(message));
-                if (!isLatestDocumentLoad(message)) {
-                    return;
+                await restoreViewerState(application, preservedState, isCurrent);
+                if (isCurrent()) {
+                    completeDocumentLoad(message, true);
                 }
-                completeDocumentLoad(message, true);
             }
             catch (error) {
-                if (isLatestDocumentLoad(message)) {
+                if (isCurrent()) {
                     firstPageStart = undefined;
-                }
-                if (message.type === "document.loadRange") {
-                    closeRangedDocument();
+                    if (message.type === "document.loadRange") {
+                        interruptDocumentLoad();
+                    }
                 }
                 throw error;
             }
@@ -636,59 +400,43 @@
                 application.load = oldLoad;
             }
         };
-        const drainDocumentLoads = async () => {
-            while (pendingDocumentLoad) {
-                const message = pendingDocumentLoad;
-                pendingDocumentLoad = null;
-                try {
-                    await processDocumentLoad(message);
-                }
-                catch (error) {
-                    if (!isLatestDocumentLoad(message)) {
-                        continue;
-                    }
-                    console.error("Failed to load PDF document.", error);
-                    if (completedDocumentLoadId !== message.loadId) {
-                        showDocumentState(openError);
-                        completeDocumentLoad(message, false);
-                    }
-                }
+        const scheduleDocumentLoad = () => {
+            if (!loadingDocuments && documentLoadStartFrame === null) {
+                documentLoadStartFrame = requestAnimationFrame(loadPendingDocuments);
             }
         };
-        const startDocumentLoadDrain = () => {
-            if (documentLoadDrain) {
-                return;
-            }
-            const drain = drainDocumentLoads();
-            documentLoadDrain = drain;
-            void drain.finally(() => {
-                if (documentLoadDrain !== drain) {
-                    return;
+        async function loadPendingDocuments() {
+            documentLoadStartFrame = null;
+            loadingDocuments = true;
+            try {
+                while (pendingDocumentLoad) {
+                    const message = pendingDocumentLoad;
+                    pendingDocumentLoad = null;
+                    try {
+                        await processDocumentLoad(message);
+                    }
+                    catch (error) {
+                        if (!isLatestDocumentLoad(message)) {
+                            continue;
+                        }
+                        console.error("Failed to load PDF document.", error);
+                        if (documentAvailable === undefined) {
+                            showDocumentState(openError);
+                            completeDocumentLoad(message, false);
+                        }
+                    }
                 }
-                documentLoadDrain = null;
+            }
+            finally {
+                loadingDocuments = false;
                 if (pendingDocumentLoad) {
-                    scheduleDocumentLoadDrain();
+                    scheduleDocumentLoad();
                 }
-            });
-        };
-        const scheduleDocumentLoadDrain = () => {
-            if (documentLoadDrain || documentLoadStartFrame !== null) {
-                return;
             }
-            documentLoadStartFrame = requestAnimationFrame(() => {
-                documentLoadStartFrame = null;
-                startDocumentLoadDrain();
-            });
-        };
+        }
         handleHostMessage = message => {
-            if (message.type === "synctex.forward") {
-                queueSyncTexForward(message);
-                return;
-            }
-            if (message.type === "synctex.forwardCancel") {
-                if (isSameSyncTexForward(pendingSyncTexForward, message)) {
-                    rejectPendingSyncTexForward();
-                }
+            if (message.type === "synctex.forward" || message.type === "synctex.forwardCancel") {
+                syncTex.receive(message);
                 return;
             }
             if (message.type === "sidebar.configure") {
@@ -698,8 +446,8 @@
                 }
                 return;
             }
-            if ((message.type !== "document.load" && message.type !== "document.loadRange"
-                && message.type !== "document.loadError")) {
+            if (message.type !== "document.load" && message.type !== "document.loadRange"
+                && message.type !== "document.loadError") {
                 return;
             }
             if (message.loadId <= latestDocumentLoadId) {
@@ -709,11 +457,13 @@
                 return;
             }
             releaseUnopenedRange(pendingDocumentLoad);
-            if (rangeTransport && message.type !== "document.loadError" && message.preserveView) {
-                replacementView = captureViewerState(application) ?? replacementView;
-            }
-            closeRangedDocument();
+            replacementView = message.type !== "document.loadError" && message.preserveView
+                ? replacementView ?? captureViewerState(application) : null;
             latestDocumentLoadId = message.loadId;
+            documentAvailable = message.type === "document.loadError" ? false : undefined;
+            clearSyncTexTarget();
+            syncTex.update();
+            interruptDocumentLoad();
             firstPageStart = undefined;
             performance.clearMeasures(firstPageMeasure);
             if (message.type === "document.loadError") {
@@ -721,12 +471,8 @@
                 showDocumentState(openError);
                 return;
             }
-            clearSyncTexTarget();
-            if (pendingSyncTexForward && pendingSyncTexForward.loadId < latestDocumentLoadId) {
-                rejectPendingSyncTexForward();
-            }
             pendingDocumentLoad = message;
-            scheduleDocumentLoadDrain();
+            scheduleDocumentLoad();
         };
         if (earlyLoad) {
             handleHostMessage(earlyLoad);

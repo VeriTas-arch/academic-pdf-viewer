@@ -80,11 +80,39 @@
     }
 
     const patchedPageViewers = new WeakSet<PdfJsViewer>();
+    let initialized: Promise<PdfJsApplication> | undefined;
     const findOptions = ["highlightAll", "caseSensitive", "entireWord", "matchDiacritics"] as const;
     let pendingFind: { state: AcademicFindState; abort: AbortController } | undefined;
     let restoringFindMatch = false;
 
     const adapter: AcademicPdfJsAdapter = {
+        whenInitialized(): Promise<PdfJsApplication> {
+            return initialized ??= new Promise((resolve, reject) => {
+                const connect = () => {
+                    const app = window.PDFViewerApplication;
+                    if (app) {
+                        document.removeEventListener("webviewerloaded", connect);
+                        window.removeEventListener("load", connect);
+                        void app.initializedPromise.then(() => resolve(app), reject);
+                    }
+                };
+                document.addEventListener("webviewerloaded", connect, { once: true });
+                window.addEventListener("load", connect, { once: true });
+                connect();
+            });
+        },
+
+        get documentOptions() {
+            const { cMapUrl, iccUrl, standardFontDataUrl, wasmUrl } = window.academicViewerConfiguration;
+            return { isEvalSupported: false, useWorkerFetch: false, cMapPacked: true, cMapUrl, iccUrl, standardFontDataUrl, wasmUrl };
+        },
+
+        canvasAnnotationMode(annotations) {
+            // Link-only pages can reuse the reader's drawing instructions. Widgets need their appearances painted.
+            return annotations?.every(annotation => annotation.subtype === "Link")
+                ? pdfjsLib.AnnotationMode.ENABLE_FORMS : pdfjsLib.AnnotationMode.ENABLE;
+        },
+
         getApplication(): PdfJsApplication | null {
             return window.PDFViewerApplication ?? null;
         },
@@ -110,23 +138,9 @@
                 // a stronger, centered stroke separately so it cannot inset the link
                 // target or crowd the glyph. Keep PDF coordinates and styles intact.
                 if (width.endsWith("px") && parseFloat(width) > 0) {
-                    const strokeWidth = parseFloat(width) * 1.5;
-                    const frame = document.createElement("span");
-                    frame.className = "academic-link-border";
-                    frame.setAttribute("aria-hidden", "true");
-                    Object.assign(frame.style, {
-                        position: "absolute",
-                        pointerEvents: "none",
-                        boxSizing: "border-box",
-                        inset: `calc(${-strokeWidth / 2}px * var(--total-scale-factor))`,
-                        borderWidth: `calc(${strokeWidth}px * var(--total-scale-factor))`,
-                        borderStyle: link.style.borderStyle,
-                        borderBottomStyle: link.style.borderBottomStyle,
-                        borderColor: link.style.borderColor,
-                        borderRadius: link.style.borderRadius
-                    });
+                    link.style.setProperty("--academic-link-stroke", `calc(${parseFloat(width) * 1.5}px * var(--total-scale-factor))`);
                     link.style.borderWidth = "0";
-                    link.append(frame);
+                    link.classList.add("academic-link-border");
                 }
             }
         },

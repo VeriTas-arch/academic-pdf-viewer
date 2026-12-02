@@ -1,4 +1,6 @@
-export const MAX_PDF_BYTES = 512 * 1024 * 1024;
+import { MAX_PDF_BYTES } from '../shared/protocol';
+
+export { MAX_PDF_BYTES };
 
 export function assertPdfSize(size: number): void {
     if (!Number.isSafeInteger(size) || size < 0) {

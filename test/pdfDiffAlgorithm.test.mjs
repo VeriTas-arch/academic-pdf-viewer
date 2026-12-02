@@ -8,18 +8,8 @@ import {
     findNextDiffPage,
     maximumTextTokensPerPage,
     mergeTextAndRasterResults,
-    nextDiffRegionIndex,
+    nextDiffChangeIndex,
 } from '../src/webview/pdfDiffAlgorithm.mts';
-
-test('keeps unrelated deletion and insertion in separate change groups', () => {
-    const changes = compareTextTokenChanges(
-        [token('A', 0), token('removed', 20), token('B', 50), token('C', 100)],
-        [token('A', 0), token('B', 50), token('added', 70), token('C', 100)],
-    );
-
-    assert(changes);
-    assert.deepEqual(changes.map(change => change.kind), ['delete', 'insert']);
-});
 
 test('retains behavior with long mostly unchanged front and back', () => {
     const original = Array.from({ length: 80 }, (_, index) => token(`body-${index}`, index));
@@ -43,6 +33,14 @@ test('falls back before matching pages above the semantic token limit', () => {
     assert.equal(compareTextTokenChanges(tokens, [...tokens]), null);
 });
 
+test('aligns repeated words consistently and accepts an exact half-page match', () => {
+    const compare = (a, b) => compareTextTokenChanges(Array.from(a, token), Array.from(b, token))
+        ?.map(change => [change.kind, change.original?.regions.map(r => r.left), change.modified?.regions.map(r => r.left)]);
+    assert.deepEqual(compare('ABAB', 'BABA'), [['insert', undefined, [0]], ['delete', [3], undefined]]);
+    assert.deepEqual(compare('ABCD', 'ACXY'), [['delete', [1], undefined], ['replace', [3], [2, 3]]]);
+    assert.equal(compare('ABCD', 'AXYZ'), undefined);
+});
+
 test('does not synchronize heights across unrelated deletion and insertion', () => {
     const result = compareTextTokens(
         [token('A', 0), token('removed', 20, 10, 20), token('B', 50), token('C', 100)],
@@ -54,18 +52,19 @@ test('does not synchronize heights across unrelated deletion and insertion', () 
     );
 
     assert(result);
+    assert.deepEqual(result.changes.map(change => change.kind), ['delete', 'insert']);
     assert.equal(result.originalRegions[0].height, 0.14);
     assert.equal(result.modifiedRegions[0].height, 0.18);
 });
 
-test('selects diff regions without wrapping at page boundaries', () => {
-    assert.equal(nextDiffRegionIndex(3, undefined, 'next'), 0);
-    assert.equal(nextDiffRegionIndex(3, undefined, 'previous'), 2);
-    assert.equal(nextDiffRegionIndex(3, 0, 'next'), 1);
-    assert.equal(nextDiffRegionIndex(3, 2, 'next'), undefined);
-    assert.equal(nextDiffRegionIndex(3, 2, 'previous'), 1);
-    assert.equal(nextDiffRegionIndex(3, 0, 'previous'), undefined);
-    assert.equal(nextDiffRegionIndex(0, undefined, 'next'), undefined);
+test('selects diff changes without wrapping at page boundaries', () => {
+    assert.equal(nextDiffChangeIndex(3, undefined, 'next'), 0);
+    assert.equal(nextDiffChangeIndex(3, undefined, 'previous'), 2);
+    assert.equal(nextDiffChangeIndex(3, 0, 'next'), 1);
+    assert.equal(nextDiffChangeIndex(3, 2, 'next'), undefined);
+    assert.equal(nextDiffChangeIndex(3, 2, 'previous'), 1);
+    assert.equal(nextDiffChangeIndex(3, 0, 'previous'), undefined);
+    assert.equal(nextDiffChangeIndex(0, undefined, 'next'), undefined);
 });
 
 test('scans diff pages on demand and stops at the first change', async () => {
@@ -84,7 +83,7 @@ test('scans diff pages on demand and stops at the first change', async () => {
     assert.deepEqual(target, {
         pageNumber: 3,
         index: 0,
-        regions: ['first', 'second'],
+        changes: ['first', 'second'],
     });
 });
 
@@ -194,33 +193,13 @@ test('uses consistent heights for changed regions on the same text line', () => 
     assert.deepEqual(result.modifiedRegions.map(region => region.height), [0.18, 0.18, 0.18]);
 });
 
-test('uses consistent heights across paired replacement regions', () => {
-    const result = compareTextTokens(
-        [token('A', 0), token('Needs-review', 20, 10, 20), token('B', 50)],
-        [token('A', 0), token('Approved', 20, 8, 22), token('B', 50)],
-        100,
-        100,
-        100,
-        100,
-    );
-
-    assert(result);
-    assert.equal(result.originalRegions.length, 1);
-    assert.equal(result.modifiedRegions.length, 1);
-    assert.equal(result.originalRegions[0].height, result.modifiedRegions[0].height);
-});
-
-test('preserves materially different replacement heights', () => {
-    const result = compareTextTokens(
-        [token('A', 0), token('body', 20, 10, 20), token('B', 50)],
-        [token('A', 0), token('heading', 20, 0, 30), token('B', 50)],
-        100,
-        100,
-        100,
-        100,
-    );
-
-    assert(result);
-    assert.equal(result.originalRegions[0].height, 0.14);
-    assert.equal(result.modifiedRegions[0].height, 0.32);
+test('pairs comparable replacement heights and preserves larger headings', () => {
+    for (const [top, bottom, expectedHeights] of [[8, 22, [0.18, 0.18]], [0, 30, [0.14, 0.32]]]) {
+        const result = compareTextTokens(
+            [token('A', 0), token('body', 20), token('B', 50)],
+            [token('A', 0), token('replacement', 20, top, bottom), token('B', 50)],
+            100, 100, 100, 100,
+        );
+        assert.deepEqual([...result.originalRegions, ...result.modifiedRegions].map(region => region.height), expectedHeights);
+    }
 });

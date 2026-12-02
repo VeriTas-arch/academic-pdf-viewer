@@ -5,7 +5,6 @@ import * as vscode from 'vscode';
 
 import { assertPdfSize, MAX_PDF_BYTES } from './pdfSizeLimits';
 
-const gitRootCache = new Map<string, string>();
 const GIT_TIMEOUT_MS = 60_000;
 const GIT_METADATA_MAX_BYTES = 1024 * 1024;
 
@@ -100,78 +99,68 @@ async function prepareGitBlob(
         throw new Error(`Invalid Git URI: ${uri.toString()}`);
     }
 
-    const repositoryRoot = await getGitRepositoryRoot(query.path, token);
+    const { root, commit } = await resolveGitRevision(query.path, query.ref, token);
     throwIfCancellationRequested(token);
-    const repositoryPath = relative(repositoryRoot, query.path);
+    const repositoryPath = relative(root, query.path);
     if (repositoryPath === '..' || repositoryPath.startsWith(`..${sep}`) || isAbsolute(repositoryPath)) {
         throw new Error(`PDF is outside its Git repository: ${query.path}`);
     }
 
     const gitPath = repositoryPath.replace(/\\/g, '/');
-    const objectName = await resolveGitObjectName(repositoryRoot, gitPath, query.ref, token);
+    const blob = await findGitBlob(root, gitPath, commit, token);
     const filename = basename(query.path);
-    if (!objectName) {
+    if (!blob) {
         return { filename, size: 0, isMissingRevision: true, read: async () => new Uint8Array() };
     }
-    const stat = await runGit(['cat-file', '-s', '--', objectName], repositoryRoot, token);
-    const objectSize = Number.parseInt(stat.toString('utf8').trim(), 10);
-    if (!Number.isSafeInteger(objectSize)) {
-        throw new Error(`git blob size output was invalid: ${stat.toString('utf8').trim()}`);
-    }
-    assertPdfSize(objectSize);
-
+    assertPdfSize(blob.size);
     return {
         filename,
-        size: objectSize,
-        read: readToken => runGit(['cat-file', 'blob', '--', objectName], repositoryRoot, readToken),
+        size: blob.size,
+        read: readToken => runGit(['cat-file', 'blob', '--', blob.hash], root, readToken),
     };
 }
 
-async function resolveGitObjectName(
-    repositoryRoot: string,
+async function findGitBlob(
+    root: string,
     gitPath: string,
-    ref: string,
+    commit: string | undefined,
     token?: vscode.CancellationToken,
-): Promise<string | undefined> {
-    if (ref === '~' || ref === '') {
-        const entry = await runGit(['ls-files', '--stage', '-z', '--', gitPath], repositoryRoot, token);
+): Promise<{ hash: string; size: number } | undefined> {
+    if (!commit) {
+        const entry = await runGit(['ls-files', '--stage', '-z', '--', gitPath], root, token);
         if (entry.length === 0) {
             return undefined;
         }
         for (const record of entry.toString('utf8').split('\0')) {
             const match = /^\d+ ([0-9a-f]{40,64}) 0\t([\s\S]*)$/i.exec(record);
             if (match?.[2] === gitPath) {
-                return match[1];
+                const hash = match[1];
+                const size = (await runGit(['cat-file', '-s', '--', hash], root, token)).toString('utf8').trim();
+                if (!/^\d+$/.test(size)) {
+                    throw new Error(`git blob size output was invalid: ${size}`);
+                }
+                return { hash, size: Number(size) };
             }
         }
         throw new Error(`Git index has no resolved PDF entry: ${gitPath}`);
     }
 
-    const resolvedRef = (await runGit([
-        'rev-parse',
-        '--verify',
-        '--end-of-options',
-        `${ref}^{commit}`,
-    ], repositoryRoot, token)).toString('utf8').trim();
-    if (!/^[0-9a-f]{40,64}$/i.test(resolvedRef)) {
-        throw new Error(`Git resolved ref output was invalid: ${resolvedRef}`);
-    }
-    const entry = await runGit(['ls-tree', '-z', resolvedRef, '--', gitPath], repositoryRoot, token);
+    const entry = await runGit(['ls-tree', '-l', '-z', commit, '--', gitPath], root, token);
     if (entry.length === 0) {
         return undefined;
     }
-    const match = /^\d+ blob ([0-9a-f]{40,64})\t([\s\S]*)\0$/i.exec(entry.toString('utf8'));
-    if (match?.[2] !== gitPath) {
+    const match = /^\d+ blob ([0-9a-f]{40,64}) +(\d+)\t([\s\S]*)\0$/i.exec(entry.toString('utf8'));
+    if (match?.[3] !== gitPath) {
         throw new Error(`Git revision has no PDF blob entry: ${gitPath}`);
     }
-    return match[1];
+    return { hash: match[1], size: Number(match[2]) };
 }
 
-async function getGitRepositoryRoot(
-    path: string,
+async function resolveGitRevision(
+    filePath: string, ref: string,
     token?: vscode.CancellationToken,
-): Promise<string> {
-    let workspacePath = dirname(path);
+): Promise<{ root: string; commit?: string }> {
+    let workspacePath = dirname(filePath);
     for (;;) {
         throwIfCancellationRequested(token);
         try {
@@ -186,23 +175,25 @@ async function getGitRepositoryRoot(
         }
         const parent = dirname(workspacePath);
         if (parent === workspacePath) {
-            throw new Error(`No existing directory for Git PDF: ${path}`);
+            throw new Error(`No existing directory for Git PDF: ${filePath}`);
         }
         workspacePath = parent;
     }
-    throwIfCancellationRequested(token);
-    const cachedRoot = gitRootCache.get(workspacePath);
-    if (cachedRoot !== undefined) {
-        return cachedRoot;
+    const indexed = ref === '' || ref === '~';
+    const args = ['rev-parse', '--show-toplevel'];
+    if (!indexed) {
+        args.push('--verify', '--end-of-options', `${ref}^{commit}`);
     }
-    const repositoryRoot = (await runGit(
-        ['rev-parse', '--show-toplevel'],
-        workspacePath,
-        token,
-    )).toString('utf8').trim();
-    throwIfCancellationRequested(token);
-    gitRootCache.set(workspacePath, repositoryRoot);
-    return repositoryRoot;
+    const result = (await runGit(args, workspacePath, token)).toString('utf8').replace(/\r?\n$/, '');
+    if (indexed) {
+        return { root: result };
+    }
+    // Only the final line is the commit. A worktree path can itself contain a newline.
+    const revision = /\r?\n([0-9a-f]{40,64})$/i.exec(result);
+    if (!revision) {
+        throw new Error(`Git resolved ref output was invalid: ${result}`);
+    }
+    return { root: result.slice(0, revision.index), commit: revision[1] };
 }
 
 function runGit(
@@ -243,7 +234,7 @@ function runGit(
     });
 }
 
-function throwIfCancellationRequested(token?: vscode.CancellationToken): void {
+export function throwIfCancellationRequested(token?: vscode.CancellationToken): void {
     if (token?.isCancellationRequested) {
         throw new vscode.CancellationError();
     }

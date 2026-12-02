@@ -1,11 +1,12 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { loadSource } = require('./helpers/extensionSource.cjs');
 
 const {
     assertPdfDiffPairSize,
     assertPdfSize,
     MAX_PDF_BYTES,
-} = require('../src/extension/pdfSizeLimits.ts');
+} = loadSource('extension/pdfSizeLimits.ts', {});
 
 test('accepts the single-PDF and combined diff size boundaries', () => {
     assert.doesNotThrow(() => assertPdfSize(MAX_PDF_BYTES));

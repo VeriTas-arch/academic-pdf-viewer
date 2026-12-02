@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { cpus, platform, release, totalmem } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,10 +12,12 @@ const root = resolve(import.meta.dirname, "../..");
 const output = join(root, "tmp", "reader-performance");
 const searchOnly = process.argv.includes("--search");
 const comparePreviews = process.argv[2] === "--compare-preview";
-if (comparePreviews && !process.argv[3]) throw new Error("--compare-preview requires a baseline citationPreview.js path");
+if (comparePreviews && !process.argv[3]) throw new Error("--compare-preview requires a previous assets directory or citationPreview.js");
+const baseline = comparePreviews && resolve(process.argv[3]);
+const compareAssets = baseline && (await stat(baseline)).isDirectory();
 const previewScript = "assets/academic/citationPreview.js";
 const previewVariants = comparePreviews && {
-    before: await readFile(resolve(process.argv[3]), "utf8"),
+    before: await readFile(compareAssets ? join(baseline, "academic/citationPreview.js") : baseline, "utf8"),
     after: await readFile(join(root, previewScript), "utf8")
 };
 const comparisonOrder = ["before", "after", "after", "before"];
@@ -30,8 +32,11 @@ const report = {
     ramMiB: mib(totalmem()), node: process.version,
     pdfjs: JSON.parse(await readFile(join(root, "assets/pdfviewer/vendor.json"), "utf8")).version, inputs: {}
 };
-if (comparePreviews) report.previewScriptSha256 = Object.fromEntries(Object.entries(previewVariants)
-    .map(([variant, script]) => [variant, createHash("sha256").update(script).digest("hex")]));
+if (comparePreviews) {
+    report.previewComparisonScope = compareAssets ? "webview" : "script";
+    report.previewScriptSha256 = Object.fromEntries(Object.entries(previewVariants)
+        .map(([variant, script]) => [variant, createHash("sha256").update(script).digest("hex")]));
+}
 
 async function until(label, read) {
     for (const deadline = Date.now() + 40_000; Date.now() < deadline; await delay(60)) {
@@ -405,6 +410,17 @@ for (const name of comparePreviews ? ["text", "scan", "paper"] : Object.keys(sam
         for (let trial = 0; trial < trials; trial++) {
             const variant = comparisonOrder[trial];
             if (comparePreviews) {
+                if (compareAssets && variant !== comparisonOrder[trial - 1]) {
+                    const source = variant === "before" ? baseline : join(root, "assets");
+                    // Each tab gets matching imports and styles from one build.
+                    const assets = await realpath(join(extensionPath, "assets"));
+                    for (const name of ["academic", "shared"]) {
+                        const destination = await realpath(join(assets, name));
+                        if (dirname(destination) !== assets) throw new Error("Unexpected benchmark asset directory");
+                        await rm(destination, { recursive: true });
+                        await cp(join(source, name), destination, { recursive: true });
+                    }
+                }
                 await writeFile(join(extensionPath, previewScript),
                     previewVariants[variant] + `\nwindow.previewBenchmarkVariant = "${variant}";\n`);
             }

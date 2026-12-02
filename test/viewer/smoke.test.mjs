@@ -61,22 +61,33 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         return route.abort("blockedbyclient");
     });
 
-    await page.goto(`${origin}/__viewer_test__.html`);
-    await page.waitForFunction(() => window.__academicTestMessages.some(message => message.type === "webview.ready"));
-    await page.evaluate(async pdfPath => {
-        const data = await (await fetch(pdfPath)).arrayBuffer();
-        window.postMessage({
-            type: "document.load", filename: "viewer-smoke.pdf",
-            loadId: 1,
-            data,
-            isEmptyRevision: false,
-            fingerprint: "viewer-smoke",
-            preserveView: false
-        }, "*");
-    }, fixturePath);
-    await waitForFirstPage(page, 1);
-
-    await t.test("opens a PDF with an offline bundled Worker", async () => {
+    await t.test("opens an early document request with the bundled offline Worker", async () => {
+        const { promise, resolve: releaseViewer } = Promise.withResolvers();
+        await page.route("**/lib/web/viewer.mjs", async route => {
+            await promise;
+            await route.continue();
+        });
+        try {
+            await page.goto(`${origin}/__viewer_test__.html`, { waitUntil: "commit" });
+            await page.waitForFunction(() => window.__academicTestMessages?.some(m => m.type === "webview.requestDocument"),
+                undefined, { timeout: 5000 });
+            assert.equal(await page.evaluate(() => !!window.PDFViewerApplication), false);
+            await page.evaluate(async pdfPath => {
+                const data = await (await fetch(pdfPath)).arrayBuffer();
+                const delivered = new Promise(resolve => window.addEventListener("message", function onLoad(event) {
+                    if (event.data?.type !== "document.load") return;
+                    window.removeEventListener("message", onLoad);
+                    resolve();
+                }));
+                window.postMessage({ type: "document.load", filename: "viewer-smoke.pdf", loadId: 1,
+                    data, isMissingRevision: false, fingerprint: "viewer-smoke", preserveView: false }, "*");
+                await delivered;
+            }, fixturePath);
+        } finally {
+            releaseViewer();
+        }
+        await waitForFirstPage(page, 1);
+        assert(await page.evaluate(() => window.__academicTestMessages.some(m => m.type === "webview.ready")));
         assert.deepEqual([...externalRequests, ...failedRequests, ...httpErrors, ...pageErrors], []);
         assert(page.workers().length > 0);
         assert.equal(await page.evaluate(() => PDFViewerApplication.pdfViewer.annotationEditorMode), -1);
@@ -150,6 +161,40 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         await field.waitFor({ timeout: 5000 });
         assert.equal(await field.inputValue(), "Existing value");
         assert.equal(await field.isEditable(), false);
+    });
+
+    await t.test("a buffered replacement finishes while the previous open is still waiting", async t => {
+        const reader = await browser.newPage();
+        t.after(() => reader.close());
+        await reader.goto(origin + "/__viewer_test__.html");
+        await reader.waitForFunction(() => window.__academicTestMessages.some(m => m.type === "webview.ready"));
+        await reader.evaluate(async file => {
+            const data = await (await fetch(file)).arrayBuffer();
+            const app = window.PDFViewerApplication;
+            const open = app.open.bind(app);
+            const gate = new Promise(resolve => { window.__releaseOpen = resolve; });
+            app.open = async options => {
+                await open(options);
+                if (options.filename === "old.pdf") {
+                    window.__oldTask = app.pdfLoadingTask;
+                    await gate;
+                }
+            };
+            window.__completedLoads = [];
+            window.addEventListener("academic-pdf-document-loaded", event => window.__completedLoads.push(event.detail));
+            window.__loadPdf = (loadId, filename) => window.postMessage({
+                type: "document.load", loadId, filename, data, fingerprint: filename, isMissingRevision: false, preserveView: true
+            }, "*");
+            window.__loadPdf(1, "old.pdf");
+        }, fixturePath);
+        await reader.waitForFunction(() => window.__oldTask);
+        await reader.evaluate(() => window.__loadPdf(2, "new.pdf"));
+        await reader.waitForFunction(() => window.__completedLoads.some(load => load.loadId === 2), null, { timeout: 5000 });
+        await reader.evaluate(() => window.__releaseOpen());
+        assert(await reader.evaluate(() => window.__oldTask.destroyed));
+        assert.deepEqual(await reader.evaluate(() => window.__completedLoads), [
+            { loadId: 2, fingerprint: "new.pdf", available: true }
+        ]);
     });
 
     await t.test("renders from ranges and cancels a blocked range load on replacement", async () => {
@@ -294,7 +339,7 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
             await rangePage.evaluate(async pdfPath => {
                 const data = await (await fetch(pdfPath)).arrayBuffer();
                 window.postMessage({
-                    type: "document.load", filename: "viewer-smoke.pdf", loadId: 4, data, isEmptyRevision: false,
+                    type: "document.load", filename: "viewer-smoke.pdf", loadId: 4, data, isMissingRevision: false,
                     fingerprint: "range-replacement", preserveView: false
                 }, "*");
             }, fixturePath);
@@ -311,11 +356,11 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
                     throw new Error("Injected viewer state restoration failure");
                 };
                 window.postMessage({
-                    type: "document.load", filename: "viewer-smoke.pdf", loadId: 5, data, isEmptyRevision: false,
+                    type: "document.load", filename: "viewer-smoke.pdf", loadId: 5, data, isMissingRevision: false,
                     fingerprint: "failed-restore", preserveView: true
                 }, "*");
                 window.__retryAfterRestore = () => window.postMessage({
-                    type: "document.load", filename: "viewer-smoke.pdf", loadId: 6, data, isEmptyRevision: false,
+                    type: "document.load", filename: "viewer-smoke.pdf", loadId: 6, data, isMissingRevision: false,
                     fingerprint: "recovered-restore", preserveView: false
                 }, "*");
             }, fixturePath);
@@ -328,6 +373,79 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
             ), undefined, { timeout: 8_000 });
         } finally {
             await rangePage.close();
+        }
+    });
+
+    await t.test("concurrent range requests share the search prefetch frame and deliver independent bytes", async () => {
+        const result = await page.evaluate(async () => {
+            const { createPdfRangeTransport } = await import("/assets/academic/pdfRangeTransport.js");
+            const chunk = 65536, loadId = 93;
+            const bytes = Uint8Array.from({ length: 12 * chunk }, (_, i) => Math.floor(i / chunk) + i % 127);
+            const range = createPdfRangeTransport({
+                size: bytes.length, data: bytes.slice(0, chunk).buffer, loadId, filename: "ranges.pdf",
+            }, error => { throw error; });
+            const requests = [];
+            const read = ({ detail }) => {
+                if (detail.type === "document.rangeRequest" && detail.loadId === loadId) {
+                    requests.push([detail.begin, detail.length]);
+                    window.postMessage({ type: "document.rangeData", loadId, requestId: detail.requestId,
+                        data: bytes.slice(detail.begin, detail.begin + detail.length).buffer }, "*");
+                }
+            };
+            window.addEventListener("academic-test-message", read);
+            try {
+                range.setSearchPrefetch(true);
+                const delivered = [];
+                const done = new Promise(resolve => range.transportReady(({ begin, chunk: data }) => {
+                    const copy = structuredClone(data, { transfer: [data.buffer] });
+                    delivered.push([begin / chunk, copy.length, copy.every((value, i) => value === bytes[begin + i])]);
+                    if (delivered.length === 3) range.requestDataRange(3 * chunk, 4 * chunk);
+                    if (delivered.length === 4) resolve();
+                }));
+                for (const i of [1, 2, 1]) range.requestDataRange(i * chunk, (i + 1) * chunk);
+                await done;
+                return { requests, delivered: delivered.sort() };
+            } finally {
+                range.abort();
+                window.removeEventListener("academic-test-message", read);
+            }
+        });
+        assert.deepEqual(result.requests, [[65536, 8 * 65536]]);
+        assert.deepEqual(result.delivered, [1, 1, 2, 3].map(n => [n, 65536, true]));
+    });
+
+    await t.test("PDF link strokes scale around the original clickable rectangle", async t => {
+        const reader = await browser.newPage();
+        t.after(() => reader.close());
+        const pdf = createPdfFromObjects([
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> /Annots [4 0 R 5 0 R 6 0 R] >>\nendobj\n",
+            ...["S", "D", "U"].map((style, i) =>
+                `${i + 4} 0 obj\n<< /Type /Annot /Subtype /Link /Rect [20 ${50 + i * 50} 120 ${80 + i * 50}] /BS << /W 2 /S /${style} >> /C [1 0 0] /Dest [3 0 R /Fit] >>\nendobj\n`),
+        ]);
+        await openTestPdf(reader, origin, "border-zoom", [...pdf]);
+        for (const zoom of [0.75, 1.5]) {
+            await reader.evaluate(zoom => { window.PDFViewerApplication.pdfViewer.currentScale = zoom; }, zoom);
+            await reader.waitForFunction(expected => {
+                const links = [...document.querySelectorAll(".annotationLayer .linkAnnotation")];
+                return links.length === 3 && links.every(link => {
+                    const stroke = getComputedStyle(link, "::after");
+                    return Math.abs(parseFloat(stroke.top) + expected / 2) < 0.01
+                        && stroke.borderBottomWidth === expected + "px" && stroke.pointerEvents === "none"
+                        && getComputedStyle(link).borderBottomWidth === "0px"
+                        && link.querySelector("a").getBoundingClientRect().width === link.getBoundingClientRect().width;
+                });
+            }, zoom * 4);
+            const styles = await reader.locator(".annotationLayer .linkAnnotation").evaluateAll(links => links.map(link => {
+                const stroke = getComputedStyle(link, "::after");
+                return [link.dataset.annotationId, stroke.borderTopStyle, stroke.borderBottomStyle, stroke.borderBottomColor];
+            }).sort());
+            assert.deepEqual(styles, [
+                ["4R", "solid", "solid", "rgb(255, 0, 0)"],
+                ["5R", "dashed", "dashed", "rgb(255, 0, 0)"],
+                ["6R", "none", "solid", "rgb(255, 0, 0)"],
+            ]);
         }
     });
 
@@ -717,15 +835,21 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         await openTestPdf(reader, origin, "valid-before-truncation");
         await reader.evaluate(() => window.postMessage({ type: "document.load", filename: "paper.pdf", loadId: 2,
             data: new TextEncoder().encode("%PDF-1.7\n1 0 obj\n<< /Type /Catalog").buffer,
-            fingerprint: "truncated", isEmptyRevision: false, preserveView: true }, "*"));
+            fingerprint: "truncated", isMissingRevision: false, preserveView: true }, "*"));
         const status = reader.locator("#academicPdfDocumentState");
         await status.waitFor();
         assert.equal(await status.textContent(), "Unable to open the PDF. Use PDF: Reload to try again.");
         await reader.evaluate(async file => window.postMessage({ type: "document.load", filename: "paper.pdf", loadId: 3,
-            data: await (await fetch(file)).arrayBuffer(), fingerprint: "restored", isEmptyRevision: false, preserveView: true
+            data: await (await fetch(file)).arrayBuffer(), fingerprint: "restored", isMissingRevision: false, preserveView: true
         }, "*"), fixturePath);
         await waitForFirstPage(reader, 3);
         assert(await status.isHidden());
+        await reader.evaluate(() => {
+            window.postMessage({ type: "synctex.forward", requestId: "failed-load", loadId: 4, pageNumber: 1, x: 72, y: 72 }, "*");
+            window.postMessage({ type: "document.loadError", loadId: 4 }, "*");
+        });
+        await reader.waitForFunction(() => window.__academicTestMessages.some(m =>
+            m.type === "synctex.forwardResult" && m.requestId === "failed-load" && m.status === "rejected"));
     });
 
     await t.test("routes workbench shortcuts and restores PDF navigation history", async () => {
@@ -750,23 +874,39 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         await page.keyboard.press("Alt+ArrowRight");
         await page.waitForFunction(() => window.PDFViewerApplication.pdfViewer.currentPageNumber === 2);
         assert.deepEqual(await page.evaluate(() => window.__forwardedNavigationKeys), []);
-        const setAlt = enabled => page.evaluate(defaultAltShortcuts => new Promise(resolve => {
-            const unsubscribe = window.academicExtensionMessages.subscribe(message => {
-                if (message.type === "navigation.configure") {
-                    unsubscribe();
-                    resolve();
-                }
-            });
-            window.postMessage({ type: "navigation.configure", defaultAltShortcuts,
-                mouseButtonsEnabled: true, mouseButtonMapping: "standard" }, "*");
-        }), enabled);
-        await setAlt(false);
+        await configureNavigation(page, { defaultAltShortcuts: false });
         await page.keyboard.press("Alt+ArrowLeft");
         assert.equal(await page.evaluate(() => PDFViewerApplication.pdfViewer.currentPageNumber), 2);
         assert.deepEqual(await page.evaluate(() => window.__forwardedNavigationKeys), ["ArrowLeft"]);
-        await setAlt(true);
+        await configureNavigation(page, { defaultAltShortcuts: true });
         await page.locator("#previous").click();
         await page.waitForFunction(() => window.PDFViewerApplication.pdfViewer.currentPageNumber === 1);
+    });
+
+    await t.test("mouse side buttons use local history and follow live mapping and enablement", async t => {
+        const reader = await browser.newPage();
+        t.after(() => reader.close());
+        await openTestPdf(reader, origin, "mouse-history");
+        await reader.locator("#next").click();
+        const press = button => reader.evaluate(button => ["mousedown", "mouseup", "auxclick"].map(type => {
+            const event = new MouseEvent(type, { button, bubbles: true, cancelable: true });
+            document.getElementById("viewerContainer").dispatchEvent(event);
+            return event.defaultPrevented;
+        }), button);
+        const atPage = number => reader.waitForFunction(n => PDFViewerApplication.pdfViewer.currentPageNumber === n,
+            number, { timeout: 3000 });
+        await atPage(2);
+        assert.deepEqual(await press(3), [true, true, true]);
+        await atPage(1);
+        await configureNavigation(reader, { mouseButtonMapping: "swapped" });
+        await press(3);
+        await atPage(2);
+        await configureNavigation(reader, { mouseButtonsEnabled: false, mouseButtonMapping: "swapped" });
+        assert.deepEqual(await press(4), [false, false, false]);
+        await atPage(2);
+        await configureNavigation(reader, { mouseButtonMapping: "swapped" });
+        await press(4);
+        await atPage(1);
     });
 
     await t.test("opens an internal link preview in either Control-hover order", async () => {
@@ -774,9 +914,15 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         await link.hover();
         await page.keyboard.down("Control");
         await waitForPreview(page);
-        await page.keyboard.up("Control");
         const popup = page.locator(".academic-citation-popup.is-open");
+        const zoom = () => page.evaluate(() => window.dispatchEvent(new Event("academic-pdf-wheel-zoom")));
+        await zoom();
         await popup.waitFor({ state: "hidden" });
+        await waitForPreview(page);
+        await zoom();
+        await page.keyboard.up("Control");
+        await page.waitForTimeout(350);
+        assert.equal(await popup.count(), 0);
         await page.mouse.move(4, 4);
         await page.keyboard.down("Control");
         await link.hover();
@@ -794,6 +940,46 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         await page.keyboard.up("Control");
         await native.press("Enter");
         await page.waitForFunction(() => PDFViewerApplication.pdfViewer.currentPageNumber === 2);
+    });
+
+    await t.test("a late excerpt from the previous PDF cannot replace the current preview", async t => {
+        const reader = await browser.newPage();
+        t.after(() => reader.close());
+        await openTestPdf(reader, origin, "before-reload");
+        await reader.evaluate(async () => {
+            const page = await PDFViewerApplication.pdfDocument.getPage(2);
+            const content = await page.getTextContent();
+            for (const item of content.items) {
+                if (item.str) item.str = "obsolete";
+            }
+            page.getTextContent = () => new Promise(resolve => {
+                window.releaseOldExcerpt = () => resolve(content);
+            });
+        });
+        const link = reader.locator(".academic-citation-link").first();
+        const excerpt = reader.locator(".academic-citation-popup.is-open .academic-citation-popup__text");
+        await link.hover();
+        await reader.keyboard.down("Control");
+        await reader.waitForFunction(() => typeof window.releaseOldExcerpt === "function");
+        await reader.keyboard.up("Control");
+        await reader.evaluate(async file => window.postMessage({ type: "document.load", filename: "paper.pdf", loadId: 2,
+            data: await (await fetch(file)).arrayBuffer(), fingerprint: "after-reload", isMissingRevision: false, preserveView: false
+        }, "*"), fixturePath);
+        await waitForFirstPage(reader, 2);
+        await link.hover();
+        await reader.keyboard.down("Control");
+        await waitForPreview(reader);
+        const expected = await excerpt.textContent();
+        assert.match(expected, /preview/i);
+        await reader.evaluate(() => {
+            window.releaseOldExcerpt();
+            return new Promise(requestAnimationFrame);
+        });
+        assert.equal(await excerpt.textContent(), expected);
+        await reader.keyboard.up("Control");
+        await reader.keyboard.down("Control");
+        await waitForPreview(reader);
+        assert.equal(await excerpt.textContent(), expected);
     });
 
     await t.test("extracts a numbered citation and keeps figure context at the same PDF coordinates", async t => {
@@ -826,19 +1012,82 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         }
     });
 
-    await t.test("applies a SyncTeX request for the loaded PDF and emits inverse search on the page", async () => {
-        const request = { type: "synctex.forward", requestId: "forward", loadId: 1, pageNumber: 2, x: 72, y: 72 };
-        await page.evaluate(message => window.postMessage(message, "*"), request);
-        await page.waitForFunction(id => window.__academicTestMessages.some(message =>
-            message.type === "synctex.forwardResult" && message.requestId === id && message.status === "applied"
-        ), request.requestId);
-        assert.equal(await page.evaluate(() => window.PDFViewerApplication.pdfViewer.currentPageNumber), request.pageNumber);
+    await t.test("SyncTeX uses the same crop origin and units in both directions on a rotated page", async t => {
+        const reader = await browser.newPage();
+        t.after(() => reader.close());
+        const pdf = createPdfFromObjects([
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [20 40 320 500] /CropBox [40 60 280 460] /Rotate 90 /UserUnit 2 /Resources << >> >>\nendobj\n",
+        ]);
+        await openTestPdf(reader, origin, "synctex-rotated", [...pdf]);
+        const targetBox = { x: 76, y: 36, width: 48, height: 24 };
+        await reader.evaluate(targetBox => window.postMessage({
+            type: "synctex.forward", requestId: "rotated", loadId: 1, pageNumber: 1, x: 100, y: 48, targetBox,
+        }, "*"), targetBox);
+        const marker = reader.locator('.academicPdfSyncTexTarget[data-synctex-target="box"]');
+        await marker.waitFor();
+        const { actual, expected, pointer } = await marker.evaluate((element, box) => {
+            const page = window.PDFViewerApplication.pdfViewer.getPageView(0);
+            const v = page.viewport;
+            const point = (x, y) => v.convertToViewportPoint(40 + x / 2, 460 - y / 2);
+            const [a, b] = point(box.x, box.y), [c, d] = point(box.x + box.width, box.y + box.height);
+            const [x, y] = point(100, 48);
+            const bounds = page.div.getBoundingClientRect();
+            return {
+                actual: ["left", "top", "width", "height"].map(k => parseFloat(element.style[k])),
+                expected: [Math.min(a, c) / v.width, (Math.min(b, d) - 3) / v.height,
+                    Math.abs(a - c) / v.width, (Math.abs(b - d) + 6) / v.height].map(n => n * 100),
+                pointer: { x: bounds.left + page.div.clientLeft + x, y: bounds.top + page.div.clientTop + y },
+            };
+        }, targetBox);
+        actual.forEach((value, i) => assert(Math.abs(value - expected[i]) < 0.001));
+        await reader.mouse.dblclick(pointer.x, pointer.y);
+        const inverse = await reader.waitForFunction(() => window.__academicTestMessages.find(m => m.type === "synctex.inverse"));
+        const position = await inverse.jsonValue();
+        assert.equal(position.pageNumber, 1);
+        assert(Math.abs(position.x - 100) < 2 && Math.abs(position.y - 48) < 2);
+    });
 
-        await page.locator(`.page[data-page-number="${request.pageNumber}"]`)
-            .dblclick({ position: { x: 20, y: 20 }, timeout: 5_000 });
-        await page.waitForFunction(pageNumber => window.__academicTestMessages.some(message =>
-            message.type === "synctex.inverse" && message.pageNumber === pageNumber
-        ), request.pageNumber);
+    await t.test("an in-flight SyncTeX jump yields to the latest request and acknowledges each once", async () => {
+        await page.evaluate(() => {
+            const viewer = window.PDFViewerApplication.pdfViewer;
+            const pages = viewer.pagesPromise;
+            const gate = new Promise(resolve => { window.__releaseSyncTex = resolve; });
+            window.__syncTexWaits = 0;
+            Object.defineProperty(viewer, "pagesPromise", {
+                configurable: true,
+                get() {
+                    return ++window.__syncTexWaits <= 2 ? gate : pages;
+                },
+            });
+        });
+        const jump = (id, pageNumber) => page.evaluate(({ id, pageNumber }) => window.postMessage({
+            type: "synctex.forward", loadId: 1, requestId: id, pageNumber, x: 72, y: 72,
+        }, "*"), { id, pageNumber });
+        try {
+            await jump("old-jump", 1);
+            await page.waitForFunction(() => window.__syncTexWaits === 1);
+            await jump("cancelled-jump", 1);
+            await page.waitForFunction(() => window.__syncTexWaits === 2);
+            await page.evaluate(() => window.postMessage({ type: "synctex.forwardCancel", loadId: 1, requestId: "cancelled-jump" }, "*"));
+            await jump("latest-jump", 2);
+            await page.waitForFunction(() => window.__academicTestMessages.some(m => m.requestId === "latest-jump"));
+        } finally {
+            await page.evaluate(() => {
+                delete window.PDFViewerApplication.pdfViewer.pagesPromise;
+                window.__releaseSyncTex();
+            });
+        }
+        assert.deepEqual(await page.evaluate(() => window.__academicTestMessages
+            .filter(m => m.type === "synctex.forwardResult" && m.requestId.endsWith("-jump"))
+            .map(m => [m.requestId, m.status])), [
+            ["old-jump", "rejected"], ["cancelled-jump", "rejected"], ["latest-jump", "applied"],
+        ]);
+        assert.equal(await page.evaluate(() => window.PDFViewerApplication.pdfViewer.currentPageNumber), 2);
+        await page.locator('.page[data-page-number="2"]').dblclick({ position: { x: 20, y: 20 } });
+        await page.waitForFunction(() => window.__academicTestMessages.some(m =>
+            m.type === "synctex.inverse" && m.pageNumber === 2));
     });
 
     await t.test("aligns textless pages and retains a graphic change after an insertion", async t => {
@@ -859,9 +1108,9 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         await diff.waitForFunction(() => window.__academicTestMessages.some(m => m.type === "webview.ready"));
         await diff.evaluate(([old, next]) => {
             window.postMessage({ type: "document.load", filename: "viewer-smoke.pdf", loadId: 1, data: Uint8Array.from(next).buffer,
-                isEmptyRevision: false, fingerprint: "graphics", preserveView: false }, "*");
+                isMissingRevision: false, fingerprint: "graphics", preserveView: false }, "*");
             window.postMessage({ type: "diff.setEnabled", sessionId: 1, enabled: true, role: "modified",
-                originalData: Uint8Array.from(old).buffer, originalIsEmptyRevision: false, modifiedIsEmptyRevision: false }, "*");
+                originalData: Uint8Array.from(old).buffer, originalIsMissingRevision: false, modifiedIsMissingRevision: false }, "*");
         }, [[...makePdf(original)], [...makePdf(modified)]]);
         await diff.waitForFunction(() => new Set(window.__academicTestMessages.filter(m => m.type === "diff.pageResult")
             .map(m => m.pageNumber)).size === 3 && document.querySelector('.academicPdfDiffRegion[data-page-number="2"]'));
@@ -913,7 +1162,7 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         await diff.evaluate(data => {
             window.addEventListener("academic-pdf-document-loaded", e => { window.__opened = e.detail.available; }, { once: true });
             window.postMessage({ type: "document.load", loadId: 1, filename: "scan.pdf",
-                data: Uint8Array.from(data).buffer, fingerprint: "scans", isEmptyRevision: false, preserveView: false }, "*");
+                data: Uint8Array.from(data).buffer, fingerprint: "scans", isMissingRevision: false, preserveView: false }, "*");
         }, [...scans(["ff0000", "ff9900", "00ff00", "0000ff"])]);
         await diff.waitForFunction(() => window.__opened);
         await waitForFirstPage(diff, 1);
@@ -940,7 +1189,7 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         });
         assert.deepEqual(await retainedImages(), { original: 0, visible: 1 });
         await diff.evaluate(data => window.postMessage({ type: "diff.setEnabled", enabled: true, sessionId: 1, role: "modified",
-            originalData: Uint8Array.from(data).buffer, originalIsEmptyRevision: false, modifiedIsEmptyRevision: false }, "*"), original);
+            originalData: Uint8Array.from(data).buffer, originalIsMissingRevision: false, modifiedIsMissingRevision: false }, "*"), original);
         await diff.waitForFunction(() => new Set(window.__academicTestMessages.filter(m => m.type === "diff.pageResult").map(m => m.pageNumber)).size === 3
             && document.querySelector('.academicPdfDiffRegion[data-page-number="2"]'));
         assert.deepEqual(await diff.evaluate(() => ({
@@ -966,12 +1215,12 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
             } };
             window.postMessage({
                 type: "document.load", filename: "viewer-smoke.pdf", loadId: 1, data: modified,
-                fingerprint: "modified", isEmptyRevision: false, preserveView: false
+                fingerprint: "modified", isMissingRevision: false, preserveView: false
             }, "*");
             window.__compare = (sessionId, data = original) => window.postMessage({
                 type: "diff.setEnabled", enabled: true, sessionId, role: "modified",
                 originalData: Uint8Array.from(data).buffer,
-                originalIsEmptyRevision: false, modifiedIsEmptyRevision: false
+                originalIsMissingRevision: false, modifiedIsMissingRevision: false
             }, "*");
             window.__compare(1);
         }, { pdfPath: fixturePath, original: [...createTextPdf("BT /F1 24 Tf 72 700 Td (Original text) Tj ET")] });
@@ -996,7 +1245,7 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
 
         await diffPage.evaluate(() => {
             window.postMessage({ type: "document.load", filename: "temporary.pdf", loadId: 2,
-                data: new ArrayBuffer(0), fingerprint: "empty", isEmptyRevision: false, preserveView: true }, "*");
+                data: new ArrayBuffer(0), fingerprint: "empty", isMissingRevision: false, preserveView: true }, "*");
             window.__compare(3);
         });
         const status = diffPage.locator("#academicPdfDocumentState");
@@ -1007,7 +1256,7 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         await waitForFailure(4);
         await diffPage.evaluate(async file => window.postMessage({ type: "document.load", filename: "temporary.pdf",
             loadId: 3, data: await (await fetch(file)).arrayBuffer(), fingerprint: "rewritten",
-            isEmptyRevision: false, preserveView: true }, "*"), fixturePath);
+            isMissingRevision: false, preserveView: true }, "*"), fixturePath);
         await waitForFirstPage(diffPage, 3);
         assert(await status.isHidden());
         await diffPage.evaluate(() => window.__compare(5));
@@ -1027,7 +1276,7 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
             const data = await (await fetch(pdfPath)).arrayBuffer();
             window.postMessage({
                 type: "document.load", filename: "viewer-smoke.pdf", loadId: 2, data,
-                isEmptyRevision: false, fingerprint: "zoom-reload", preserveView: true
+                isMissingRevision: false, fingerprint: "zoom-reload", preserveView: true
             }, "*");
             await loaded;
         }, fixturePath);
@@ -1213,6 +1462,42 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         assert.equal(await reader.evaluate(() => window.__pngCount), targets.length);
     });
 
+    await t.test("a displayed preview keeps its URL when a higher resolution replaces its cache entry", async () => {
+        const result = await page.evaluate(async () => {
+            const { CitationPreviewImageCache } = await import("/assets/academic/citationPreviewImageCache.mjs");
+            const cache = new CitationPreviewImageCache();
+            const preview = width => {
+                const canvas = document.createElement("canvas");
+                canvas.width = canvas.height = width;
+                return { canvas, pageNumber: 1, pixelWidth: width, pixelHeight: width, maxPixelWidth: 64 };
+            };
+            const encoded = async width => {
+                const deadline = performance.now() + 3000;
+                while (performance.now() < deadline) {
+                    const image = cache.get(1);
+                    if (image && "blob" in image && image.pixelWidth === width) return image;
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+                }
+                throw new Error("Preview encoding did not finish");
+            };
+            try {
+                cache.display(preview(16));
+                const first = await encoded(16);
+                cache.display(preview(32));
+                const visible = cache.display(first);
+                const upgraded = await encoded(32);
+                await visible.decode();
+                const visibleWidth = visible.naturalWidth;
+                cache.display(null);
+                return [visibleWidth, upgraded.pixelWidth, visible.hasAttribute("src")];
+            } finally {
+                cache.display(null);
+                cache.clear();
+            }
+        });
+        assert.deepEqual(result, [16, 32, false]);
+    });
+
     await t.test("releases preview URLs, canvases and old Workers through repeated reload and close", async t => {
         const resourcePage = await browser.newPage({ viewport: { width: 900, height: 900 } });
         resourcePage.setDefaultTimeout(5_000);
@@ -1246,7 +1531,7 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         for (let loadId = 1; loadId <= 2; loadId++) {
             await resourcePage.evaluate(async ({ loadId, path }) => {
                 const data = await (await fetch(path)).arrayBuffer();
-                window.postMessage({ type: "document.load", filename: "viewer-smoke.pdf", loadId, data, isEmptyRevision: false,
+                window.postMessage({ type: "document.load", filename: "viewer-smoke.pdf", loadId, data, isMissingRevision: false,
                     fingerprint: `resource-${loadId}`, preserveView: false }, "*");
             }, { loadId, path: fixturePath });
             await resourcePage.waitForFunction(id => window.__completedLoads.some(load => load.loadId === id && load.available), loadId);
@@ -1326,10 +1611,26 @@ async function openTestPdf(page, origin, fingerprint, bytes) {
     await page.evaluate(async ({ file, fingerprint, bytes }) => {
         window.addEventListener("academic-pdf-document-loaded", e => { window.__opened = e.detail.available; });
         const data = bytes ? Uint8Array.from(bytes).buffer : await (await fetch(file)).arrayBuffer();
-        window.postMessage({ type: "document.load", filename: "viewer-smoke.pdf", loadId: 1, data, isEmptyRevision: false, fingerprint, preserveView: false }, "*");
+        window.postMessage({ type: "document.load", filename: "viewer-smoke.pdf", loadId: 1, data, isMissingRevision: false, fingerprint, preserveView: false }, "*");
     }, { file: fixturePath, fingerprint, bytes });
     await page.waitForFunction(() => window.__opened);
     return page.evaluate(() => PDFViewerApplication.pdfViewer.currentScaleValue);
+}
+
+function configureNavigation(page, options) {
+    return page.evaluate(async options => {
+        const { subscribe } = await import("/assets/academic/extensionMessages.js");
+        return new Promise(resolve => {
+            const unsubscribe = subscribe(message => {
+                if (message.type === "navigation.configure") {
+                    unsubscribe();
+                    resolve();
+                }
+            });
+            window.postMessage({ type: "navigation.configure", defaultAltShortcuts: true,
+                mouseButtonsEnabled: true, mouseButtonMapping: "standard", ...options }, "*");
+        });
+    }, options);
 }
 
 function waitForFirstPage(page, loadId) {

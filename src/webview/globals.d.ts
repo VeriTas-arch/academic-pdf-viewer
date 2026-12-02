@@ -1,7 +1,20 @@
+type AcademicDiffRole = import("../shared/protocol").DiffRole;
+type AcademicMouseButtonMapping = import("../shared/protocol").MouseButtonMapping;
+type AcademicSidebarView = import("../shared/protocol").SidebarView;
+
+interface PdfRangeTransport {
+    requestDataRange(begin: number, end: number): void;
+    onDataRange(begin: number, chunk: Uint8Array): void;
+    abort(): void;
+}
+
 interface PdfJsEventBus {
     on<T>(name: string, listener: (event: T) => void, options?: { signal: AbortSignal }): void;
     off<T>(name: string, listener: (event: T) => void): void;
 }
+
+/** Rectangle in PDF.js viewport coordinates, after scale and rotation. */
+type ViewportRect = Pick<DOMRectReadOnly, "left" | "top" | "width" | "height">;
 
 interface PdfJsViewport {
     width: number;
@@ -174,6 +187,9 @@ interface AcademicSidebarState {
 }
 
 interface AcademicPdfJsAdapter {
+    whenInitialized(): Promise<PdfJsApplication>;
+    readonly documentOptions: Readonly<Record<string, unknown>>;
+    canvasAnnotationMode(annotations?: PdfJsAnnotation[]): number;
     getApplication(): PdfJsApplication | null;
     getViewer(): PdfJsViewer | null;
     scaleLinkBorders(pageView: PdfJsPageView): void;
@@ -192,25 +208,15 @@ interface AcademicPdfJsAdapter {
     ): boolean;
 }
 
-interface AcademicViewerConfiguration {
+type AcademicViewerConfiguration = Partial<import("../shared/protocol").ReaderOptions> & {
     language: string;
-    defaultAltShortcuts?: boolean;
-    copyMode?: AcademicCopyMode;
     cMapUrl: string;
     iccUrl: string;
     imageResourcesPath: string;
     standardFontDataUrl: string;
     wasmUrl: string;
     workerSrc: string;
-    defaultSidebar?: unknown;
-    diffRole?: AcademicDiffRole;
-    diffLabel?: string;
-    linkPreviewEnabled?: boolean;
-    linkPreviewResolutionScale?: number;
-    mouseNavigationEnabled?: boolean;
-    mouseButtonMapping?: AcademicMouseButtonMapping;
-    syncTexMode?: "off" | "doubleclick" | "rightclick";
-}
+};
 
 interface Window {
     academicViewerConfiguration: AcademicViewerConfiguration;
@@ -233,7 +239,7 @@ declare const pdfjsLib: {
 };
 
 declare function acquireVsCodeApi(): {
-    postMessage(message: unknown): void;
+    postMessage(message: import("../shared/protocol").WebviewToExtensionMessage): void;
     getState(): AcademicReaderState | undefined;
     setState(state: AcademicReaderState): void;
 };

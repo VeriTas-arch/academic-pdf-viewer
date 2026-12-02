@@ -7,6 +7,7 @@ import {
 import { registerSyncTexCliBridge } from './extension/synctexCliBridge';
 import {
     isSyncTexForwardRequest,
+    type DiffNavigationDirection,
     type SyncTexForwardRequest,
     type SyncTexInverseEvent,
 } from './shared/protocol';
@@ -36,20 +37,12 @@ export function activate(context: vscode.ExtensionContext): AcademicPdfViewerApi
         vscode.window.registerCustomEditorProvider(PDF_VIEW_TYPE, editorProvider, {
             supportsMultipleEditorsPerDocument: true,
         }),
-        vscode.commands.registerCommand('academicPdfViewer.navigateBack', () => {
-            provider.navigate('back');
-        }),
-        vscode.commands.registerCommand('academicPdfViewer.navigateForward', () => {
-            provider.navigate('forward');
-        }),
-        vscode.commands.registerCommand('academicPdfViewer.reload', () => {
-            return provider.reloadActive();
-        }),
+        vscode.commands.registerCommand('academicPdfViewer.navigateBack', () => provider.navigate('back')),
+        vscode.commands.registerCommand('academicPdfViewer.navigateForward', () => provider.navigate('forward')),
+        vscode.commands.registerCommand('academicPdfViewer.reload', () => provider.reloadActive()),
         vscode.commands.registerCommand('academicPdfViewer.copyAsParagraph', () => provider.copyAsParagraph()),
         vscode.commands.registerCommand('academicPdfViewer.tex.synctexForward', tex.synctexForward),
-        vscode.commands.registerCommand('academicPdfViewer.tex.synctexInverse', () => (
-            provider.inverseSyncTexFromContextMenu()
-        )),
+        vscode.commands.registerCommand('academicPdfViewer.tex.synctexInverse', () => provider.inverseSyncTexFromContextMenu()),
         vscode.commands.registerCommand('academicPdfViewer.toggleLinkPreview', async () => {
             const enabled = await provider.toggleLinkPreviewActive();
             if (enabled !== undefined) {
@@ -57,25 +50,7 @@ export function activate(context: vscode.ExtensionContext): AcademicPdfViewerApi
                     ? 'PDF link preview enabled.' : 'PDF link preview disabled.');
             }
         }),
-        vscode.workspace.onDidChangeConfiguration(event => {
-            if (event.affectsConfiguration('academicPdfViewer.copy.mode')) {
-                provider.refreshCopyConfiguration();
-            }
-            if (event.affectsConfiguration('academicPdfViewer.linkPreview')) {
-                provider.refreshLinkPreviewConfiguration();
-            }
-            if (event.affectsConfiguration('academicPdfViewer.navigation.defaultAltShortcuts')
-                || event.affectsConfiguration('academicPdfViewer.navigation.mouseButtons')
-                || event.affectsConfiguration('academicPdfViewer.navigation.mouseButtonMapping')) {
-                provider.refreshNavigationConfiguration();
-            }
-            if (event.affectsConfiguration('academicPdfViewer.navigation.defaultSidebar')) {
-                provider.refreshSidebarConfiguration();
-            }
-            if (event.affectsConfiguration('academicPdfViewer.tex.synctex')) {
-                provider.refreshSyncTexConfiguration();
-            }
-        }),
+        vscode.workspace.onDidChangeConfiguration(event => provider.refreshConfiguration(event)),
     );
 
     if (diffEnabled) {
@@ -93,20 +68,17 @@ export function activate(context: vscode.ExtensionContext): AcademicPdfViewerApi
                 void vscode.window.showErrorMessage(`Unable to update PDF diff highlights: ${detail}`);
             }
         };
+        const navigateChange = (direction: DiffNavigationDirection): void => {
+            if (!provider.navigateDiffChange(direction)) {
+                void vscode.window.showInformationMessage('Enable PDF diff highlights before navigating changes.');
+            }
+        };
         context.subscriptions.push(
             vscode.commands.registerCommand('academicPdfViewer.toggleDiffHighlights', () => setDiffHighlights()),
             vscode.commands.registerCommand('academicPdfViewer.enableDiffHighlights', () => setDiffHighlights(true)),
             vscode.commands.registerCommand('academicPdfViewer.disableDiffHighlights', () => setDiffHighlights(false)),
-            vscode.commands.registerCommand('academicPdfViewer.previousDiffChange', () => {
-                if (!provider.navigateDiffChange('previous')) {
-                    void vscode.window.showInformationMessage('Enable PDF diff highlights before navigating changes.');
-                }
-            }),
-            vscode.commands.registerCommand('academicPdfViewer.nextDiffChange', () => {
-                if (!provider.navigateDiffChange('next')) {
-                    void vscode.window.showInformationMessage('Enable PDF diff highlights before navigating changes.');
-                }
-            }),
+            vscode.commands.registerCommand('academicPdfViewer.previousDiffChange', () => navigateChange('previous')),
+            vscode.commands.registerCommand('academicPdfViewer.nextDiffChange', () => navigateChange('next')),
         );
     }
 

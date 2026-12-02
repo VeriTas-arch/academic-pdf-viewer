@@ -1,75 +1,36 @@
 /// <reference path="./globals.d.ts" />
 
+import type { DiffScanRequest, DiffScrollAnchor, ExtensionMessage, PdfDiffChange } from "../shared/protocol.js";
+import { subscribe, vscodeApi } from "./extensionMessages.js";
+import { getRecentEntry, setRecentEntry } from "./recentEntries.mjs";
 import {
-    compareRasters,
-    compareTextTokens,
     findNextDiffPage,
     fullPageRegion,
-    maximumTextTokensPerPage,
-    mergeTextAndRasterResults,
-    nextDiffRegionIndex,
-    type DiffChangeKind,
+    pageChangeResult,
+    nextDiffChangeIndex,
     type PageDiffResult,
-    type RasterPage,
-    type TextToken,
 } from "./pdfDiffAlgorithm.mjs";
 import {
     PageComparisonScheduler,
     type ScheduledPageComparison,
 } from "./pdfDiffScheduler.mjs";
+import { PdfPageComparator } from "./pdfDiffPageComparison.mjs";
 import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
 
-"use strict";
-
 (function () {
-    type OriginalDiffEnableMessage = Extract<
-        AcademicExtensionToWebviewMessage,
-        { type: "diff.setEnabled"; enabled: true; role: "original" }
-    >;
-    type EmptyModifiedDiffEnableMessage = Extract<
-        AcademicExtensionToWebviewMessage,
-        { type: "diff.setEnabled"; enabled: true; role: "modified"; modifiedIsEmptyRevision: true }
-    >;
-    type ComparableModifiedDiffEnableMessage = Extract<
-        AcademicExtensionToWebviewMessage,
-        { type: "diff.setEnabled"; enabled: true; role: "modified"; modifiedIsEmptyRevision: false }
-    >;
-    type ModifiedDiffEnableMessage = EmptyModifiedDiffEnableMessage | ComparableModifiedDiffEnableMessage;
-    type DiffEnableMessage = OriginalDiffEnableMessage | ModifiedDiffEnableMessage;
-    type DocumentLoadMessage = Extract<AcademicExtensionToWebviewMessage, { type: "document.load" }>;
-    type DiffApplyPageMessage = Extract<AcademicExtensionToWebviewMessage, { type: "diff.applyPage" }>;
-    type DiffRemovedPageRangeMessage = Extract<
-        AcademicExtensionToWebviewMessage,
-        { type: "diff.setRemovedPageRange" }
-    >;
-    type DiffNavigateMessage = Extract<AcademicExtensionToWebviewMessage, { type: "diff.navigate" }>;
-    type DiffScanForChangeMessage = Extract<
-        AcademicExtensionToWebviewMessage,
-        { type: "diff.scanForChange" }
-    >;
-    type DiffRevealChangeMessage = Extract<
-        AcademicExtensionToWebviewMessage,
-        { type: "diff.revealChange" }
-    >;
-    type DiffApplyScrollMessage = Extract<AcademicExtensionToWebviewMessage, { type: "diff.applyScroll" }>;
-
-    interface DiffScrollAnchor {
-        pageNumber: number;
-        pageRatio: number;
-        documentRatio: number;
+    interface CachedPageChanges {
+        changes: PdfDiffChange[];
+        originalChanges?: PdfDiffChange[];
     }
 
-    type DiffSideChange = AcademicPdfDiffChange;
+    type DiffEnableMessage = Extract<ExtensionMessage<"diff.setEnabled">, { enabled: true }>;
 
-    const maxRenderDimension = 1200;
-    const maxRenderScale = 1.25;
     const maximumCachedPageResults = 64;
     const maximumConcurrentPageComparisons = 2;
     const eagerComparisonPageLimit = 16;
     const maximumQueuedPages = eagerComparisonPageLimit;
     const comparisonPrefetchRadius = 3;
     const pdfjsAdapter = window.academicPdfJsAdapter;
-    const { post } = window.academicExtensionMessages;
     const pageScheduler = new PageComparisonScheduler(
         maximumConcurrentPageComparisons,
         maximumQueuedPages
@@ -82,28 +43,25 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
     let pendingDiffEnable: DiffEnableMessage | null = null;
     let currentSessionId = 0;
     let modifiedDocumentReady = false;
-    let originalIsEmptyRevision = false;
+    let originalIsMissingRevision = false;
     let originalLoadingTask: PdfJsLoadingTask | null = null;
     let originalDocument: PdfJsDocument | null = null;
-    let comparisonGeneration = 0;
     let navigationGeneration = 0;
     let scanGeneration = 0;
-    const pageResults = new Map<number, { changes: DiffSideChange[]; counterpartChanges?: DiffSideChange[] }>();
+    const pageResults = new Map<number, CachedPageChanges>();
     const pendingPages = new Map<number, Promise<PageDiffResult | undefined>>();
     const activePageTasks = new Set<Promise<PageDiffResult | undefined>>();
     let alignment: PageAlignment | undefined;
     let scrollPages: PageAlignment["pages"] | undefined;
-    const comparisonText = new Map<PdfJsPage, Promise<PdfJsTextContent>>();
+    let pageComparator = new PdfPageComparator();
     const removedPageRanges: { fromPage: number; toPage: number }[] = [];
     let selectedChange: { pageNumber: number; index: number } | null = null;
     let selectedMarkers: HTMLElement[] = [];
     let statusElement: HTMLElement | null = null;
     let scanFeedbackTimer: number | undefined;
     let scrollSyncFrame: number | null = null;
-    let comparisonScheduleFrame: number | null = null;
-    let comparisonReapplyCacheRequest: boolean = false;
-    let pageComparisonApplyFrame: number | null = null;
-    let applyOnlyMissingRequest: boolean | null = null;
+    let visiblePagesFrame: number | null = null;
+    let repaintCachedPages = false;
     let comparisonDrainFrame: number | null = null;
     let remoteScrollReleaseFrame: number | null = null;
     let applyingRemoteScroll = false;
@@ -112,7 +70,6 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
     let alignmentRequested = false;
     let alignmentUnavailable = false;
     let resumeScroll: (() => void) | undefined;
-    let textMetricsContext: CanvasRenderingContext2D | null | undefined;
     const pageDiffLayers = new Map<number, HTMLElement>();
 
     window.addEventListener("load", () => {
@@ -130,9 +87,9 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
                 }
             }
         });
-        window.academicExtensionMessages.subscribe(message => {
+        subscribe(message => {
             if (message.type === "document.load") {
-                handleDocumentLoad(message);
+                resetDiffForLoad(message.loadId);
             } else if (message.type === "diff.setEnabled" && message.enabled) {
                 void enableDiff(message);
             } else if (message.type === "diff.setEnabled") {
@@ -155,18 +112,18 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
             } else if (message.type === "diff.alignmentSource" && config.diffRole === "modified"
                 && message.loadId === latestDocumentLoadId && !enabled && alignmentRequested) {
                 const loadId = latestDocumentLoadId;
-                const generation = comparisonGeneration;
+                const generation = pageScheduler.currentGeneration;
                 if (!message.data.byteLength) {
                     alignmentUnavailable = true;
                     resumeScroll?.();
                     return;
                 }
                 void loadOriginalForAlignment(message.data).then(() => {
-                    if (generation === comparisonGeneration) {
+                    if (pageScheduler.isCurrent(generation)) {
                         resumeScroll?.();
                     }
                 }).catch(() => {
-                    if (loadId === latestDocumentLoadId && generation === comparisonGeneration) {
+                    if (loadId === latestDocumentLoadId && pageScheduler.isCurrent(generation)) {
                         alignmentUnavailable = true;
                         resumeScroll?.();
                         void disposeOriginalDocument();
@@ -180,58 +137,48 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
             const eventBus = window.PDFViewerApplication.eventBus;
             eventBus.on("pagesinit", () => {
                 modifiedDocumentReady = config.diffRole === "modified";
-                if (config.diffRole === "modified") {
+                if (modifiedDocumentReady) {
                     resetPageResults();
-                    requestScheduledComparisonPages();
-                } else {
-                    requestApplyComparisonPages(false);
                 }
+                queueVisiblePages();
             });
             eventBus.on("pagerendered", (event: { pageNumber: number }) => {
-                if (config.diffRole === "modified") {
-                    schedulePage(event.pageNumber);
-                } else {
-                    applyPageResult(event.pageNumber);
-                }
+                updatePage(event.pageNumber);
             });
             eventBus.on("pagechanging", (event: { pageNumber: number }) => {
                 navigationGeneration += 1;
                 scanGeneration += 1;
                 clearSelectedChange();
                 updateStatus();
-                if (config.diffRole === "modified") {
-                    schedulePage(event.pageNumber);
-                } else {
-                    applyPageResult(event.pageNumber);
-                }
+                updatePage(event.pageNumber);
             });
         });
     }, { once: true });
 
-    function handleDocumentLoad(message: DocumentLoadMessage): void {
-        if (message.loadId <= latestDocumentLoadId) {
+    function invalidateComparisons(): void {
+        pendingDiffEnable = null;
+        pageScheduler.invalidate();
+        navigationGeneration += 1;
+        scanGeneration += 1;
+    }
+
+    function resetDiffForLoad(loadId: number): void {
+        if (loadId <= latestDocumentLoadId) {
             return;
         }
-        latestDocumentLoadId = message.loadId;
-        comparisonGeneration += 1;
+        latestDocumentLoadId = loadId;
+        invalidateComparisons();
         void disposeOriginalDocument();
         scrollPages = undefined;
         alignmentRequested = false;
         alignmentUnavailable = false;
         resumeScroll = undefined;
         documentState = "loading";
-        pendingDiffEnable = null;
-        pageScheduler.invalidate();
-        navigationGeneration += 1;
-        scanGeneration += 1;
         modifiedDocumentReady = false;
         lastSentScrollAnchor = null;
         if (config.diffRole === "modified" || !enabled) {
             resetPageResults();
         } else {
-            clearOverlays();
-        }
-        if (message.isEmptyRevision) {
             clearOverlays();
         }
     }
@@ -241,30 +188,27 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
             return;
         }
         currentSessionId = message.sessionId;
-        pendingDiffEnable = null;
-        const currentComparisonGeneration = ++comparisonGeneration;
-        pageScheduler.invalidate();
-        navigationGeneration += 1;
-        scanGeneration += 1;
+        invalidateComparisons();
+        const generation = pageScheduler.currentGeneration;
         enabled = true;
         alignmentUnavailable = false;
         resetPageResults();
         if (message.role === "original") {
             if (message.allPagesChanged) {
                 removedPageRanges.push({ fromPage: 1, toPage: Number.MAX_SAFE_INTEGER });
-                requestApplyComparisonPages(false);
+                queueVisiblePages();
             }
             return;
         }
 
-        originalIsEmptyRevision = !message.modifiedIsEmptyRevision && message.originalIsEmptyRevision;
+        originalIsMissingRevision = !message.modifiedIsMissingRevision && message.originalIsMissingRevision;
         scrollPages = undefined;
         await disposeOriginalDocument();
-        if (!enabled || comparisonGeneration !== currentComparisonGeneration) {
+        if (!enabled || !pageScheduler.isCurrent(generation)) {
             return;
         }
 
-        if (message.modifiedIsEmptyRevision) {
+        if (message.modifiedIsMissingRevision) {
             return;
         }
         // A restored diff can arrive before PDF.js has configured the main document's Worker.
@@ -276,20 +220,20 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
             failComparison(new Error("The modified PDF could not be opened."));
             return;
         }
-        if (originalIsEmptyRevision) {
-            requestScheduledComparisonPages();
+        if (originalIsMissingRevision) {
+            queueVisiblePages();
             return;
         }
 
         try {
             await loadOriginalForAlignment(message.originalData);
-            if (!enabled || comparisonGeneration !== currentComparisonGeneration) {
+            if (!enabled || !pageScheduler.isCurrent(generation)) {
                 return;
             }
             resumeScroll?.();
-            requestScheduledComparisonPages();
+            queueVisiblePages();
         } catch (error) {
-            if (comparisonGeneration !== currentComparisonGeneration) {
+            if (!pageScheduler.isCurrent(generation)) {
                 return;
             }
             failComparison(error);
@@ -298,23 +242,20 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
 
     async function loadOriginalForAlignment(data: ArrayBuffer): Promise<void> {
         const modified = window.PDFViewerApplication.pdfDocument!;
-        const task = pdfjsLib.getDocument({
-            data: new Uint8Array(data), isEvalSupported: false, useWorkerFetch: false,
-            cMapUrl: config.cMapUrl, cMapPacked: true, iccUrl: config.iccUrl,
-            standardFontDataUrl: config.standardFontDataUrl, wasmUrl: config.wasmUrl
-        });
+        const task = pdfjsLib.getDocument({ ...pdfjsAdapter.documentOptions, data: new Uint8Array(data) });
         originalLoadingTask = task;
         const original = await task.promise;
         if (originalLoadingTask !== task) {
             return;
         }
         originalDocument = original;
+        const comparator = pageComparator;
         alignment = new PageAlignment(
             { original: original.numPages, modified: modified.numPages },
-            async (side, page) => pageSignature(await (side === "original" ? original : modified).getPage(page)),
+            async (side, page) => comparator.signature(await (side === "original" ? original : modified).getPage(page)),
             (fromPage, toPage) => {
                 if (enabled) {
-                    post({ type: "diff.removedPageRange", sessionId: currentSessionId, fromPage, toPage });
+                    vscodeApi.postMessage({ type: "diff.removedPageRange", sessionId: currentSessionId, fromPage, toPage });
                 }
             }
         );
@@ -326,11 +267,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
             return;
         }
         currentSessionId = sessionId;
-        pendingDiffEnable = null;
-        comparisonGeneration += 1;
-        pageScheduler.invalidate();
-        navigationGeneration += 1;
-        scanGeneration += 1;
+        invalidateComparisons();
         enabled = false;
         alignmentRequested = false;
         alignmentUnavailable = false;
@@ -342,13 +279,13 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
     function failComparison(error: unknown): void {
         console.error("Could not compare PDF revisions.", error);
         disableDiff(currentSessionId);
-        post({ type: "diff.failed", sessionId: currentSessionId });
+        vscodeApi.postMessage({ type: "diff.failed", sessionId: currentSessionId });
     }
 
     async function disposeOriginalDocument(): Promise<void> {
         alignment?.stop();
         alignment = undefined;
-        comparisonText.clear();
+        pageComparator = new PdfPageComparator();
         const loadingTask = originalLoadingTask;
         originalLoadingTask = null;
         originalDocument = null;
@@ -365,18 +302,13 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         pageResults.clear();
         pendingPages.clear();
         removedPageRanges.length = 0;
-        clearSelectedChange();
+        selectedChange = null;
         clearOverlays();
-        if (comparisonScheduleFrame !== null) {
-            window.cancelAnimationFrame(comparisonScheduleFrame);
-            comparisonScheduleFrame = null;
+        if (visiblePagesFrame !== null) {
+            window.cancelAnimationFrame(visiblePagesFrame);
+            visiblePagesFrame = null;
         }
-        comparisonReapplyCacheRequest = false;
-        if (pageComparisonApplyFrame !== null) {
-            window.cancelAnimationFrame(pageComparisonApplyFrame);
-            pageComparisonApplyFrame = null;
-        }
-        applyOnlyMissingRequest = null;
+        repaintCachedPages = false;
         if (comparisonDrainFrame !== null) {
             window.cancelAnimationFrame(comparisonDrainFrame);
             comparisonDrainFrame = null;
@@ -384,55 +316,31 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         updateStatus();
     }
 
-    function requestScheduledComparisonPages(reapplyCached = true): void {
-        comparisonReapplyCacheRequest = comparisonReapplyCacheRequest || reapplyCached;
-        if (comparisonScheduleFrame !== null) {
+    function queueVisiblePages(repaint = true): void {
+        repaintCachedPages ||= repaint;
+        if (visiblePagesFrame !== null) {
             return;
         }
-        comparisonScheduleFrame = window.requestAnimationFrame(() => {
-            comparisonScheduleFrame = null;
-            const requestReapplyCached = comparisonReapplyCacheRequest;
-            comparisonReapplyCacheRequest = false;
-            scheduleComparisonPages(requestReapplyCached);
+        visiblePagesFrame = requestAnimationFrame(() => {
+            visiblePagesFrame = null;
+            const repaint = repaintCachedPages;
+            repaintCachedPages = false;
+            updateVisiblePages(repaint);
         });
     }
 
-    function requestApplyComparisonPages(onlyMissing: boolean): void {
-        applyOnlyMissingRequest = applyOnlyMissingRequest === null
-            ? onlyMissing
-            : applyOnlyMissingRequest && onlyMissing;
-        if (pageComparisonApplyFrame !== null) {
-            return;
+    function updatePage(pageNumber: number, repaint = true): void {
+        if (config.diffRole === "modified") {
+            schedulePage(pageNumber, repaint);
+        } else if (repaint || !pageDiffLayers.get(pageNumber)?.isConnected) {
+            applyPageResult(pageNumber);
         }
-        pageComparisonApplyFrame = window.requestAnimationFrame(() => {
-            pageComparisonApplyFrame = null;
-            const requestOnlyMissing = applyOnlyMissingRequest ?? false;
-            applyOnlyMissingRequest = null;
-            applyComparisonPages(requestOnlyMissing);
-        });
     }
 
-    function scheduleComparisonPages(reapplyCached = true): void {
+    function updateVisiblePages(repaint: boolean): void {
         const viewer = pdfjsAdapter.getViewer();
-        if (!viewer) {
+        if (!viewer || viewer.pagesCount < 1) {
             return;
-        }
-        const range = comparisonPageRange(viewer);
-        if (!range) {
-            return;
-        }
-
-        for (let index = range.firstIndex; index <= range.lastIndex; index += 1) {
-            const pageView = viewer.getPageView(index);
-            if (pageView) {
-                schedulePage(pageView.id, reapplyCached);
-            }
-        }
-    }
-
-    function comparisonPageRange(viewer: PdfJsViewer): { firstIndex: number; lastIndex: number } | null {
-        if (viewer.pagesCount < 1) {
-            return null;
         }
         const currentIndex = Math.min(
             viewer.pagesCount - 1,
@@ -462,49 +370,32 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
                 lastIndex = Math.max(lastIndex, index);
             }
         }
-        return { firstIndex, lastIndex };
-    }
-
-    function applyComparisonPages(onlyMissing = false): void {
-        const viewer = pdfjsAdapter.getViewer();
-        if (!viewer) {
-            return;
-        }
-        const range = comparisonPageRange(viewer);
-        if (!range) {
-            return;
-        }
-
-        for (let index = range.firstIndex; index <= range.lastIndex; index += 1) {
+        for (let index = firstIndex; index <= lastIndex; index += 1) {
             const pageView = viewer.getPageView(index);
-            if (!pageView
-                || (onlyMissing && (pageDiffLayers.get(pageView.id)?.isConnected ?? false))) {
-                continue;
+            if (pageView) {
+                updatePage(pageView.id, repaint);
             }
-            applyPageResult(pageView.id);
         }
     }
 
     function schedulePage(pageNumber: number, reapplyCached = true): void {
-        if (!enabled || !modifiedDocumentReady || (!originalDocument && !originalIsEmptyRevision)) {
+        if (!enabled || !modifiedDocumentReady || (!originalDocument && !originalIsMissingRevision)) {
             return;
         }
 
-        const cached = pageResults.get(pageNumber);
+        const cached = reapplyCached ? getRecentEntry(pageResults, pageNumber) : pageResults.get(pageNumber);
         if (cached !== undefined) {
             if (!reapplyCached) {
                 return;
             }
-            pageResults.delete(pageNumber);
-            pageResults.set(pageNumber, cached);
-            const counterpart = cached.counterpartChanges;
+            const { originalChanges } = cached;
             const originalPage = alignment?.pages.modified[pageNumber];
-            if (counterpart !== undefined && originalPage && originalPage > 0) {
-                post({
+            if (originalChanges !== undefined && originalPage && originalPage > 0) {
+                vscodeApi.postMessage({
                     type: "diff.pageResult",
                     sessionId: currentSessionId,
                     pageNumber: originalPage,
-                    originalChanges: counterpart
+                    originalChanges
                 });
             }
             applyPageResult(pageNumber);
@@ -519,7 +410,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
     }
 
     function requestDrainPageQueue(): void {
-        if (comparisonDrainFrame !== null || pageScheduler.queuedCount === 0) {
+        if (comparisonDrainFrame !== null || pageScheduler.queuedCount === 0 || pageScheduler.atCapacity) {
             return;
         }
         comparisonDrainFrame = window.requestAnimationFrame(() => {
@@ -532,8 +423,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         for (let scheduled = pageScheduler.startNext(); scheduled; scheduled = pageScheduler.startNext()) {
             if (!enabled
                 || !modifiedDocumentReady
-                || !pageScheduler.isCurrent(scheduled.generation)
-                || (!originalDocument && !originalIsEmptyRevision)) {
+                || (!originalDocument && !originalIsMissingRevision)) {
                 pageScheduler.complete();
                 continue;
             }
@@ -572,10 +462,10 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
                 return undefined;
             }
             const originalChanges = sideChanges(result, "original");
-            rememberPageResult(pageNumber, sideChanges(result, "modified"), originalChanges);
+            setRecentEntry(pageResults, pageNumber, { changes: sideChanges(result, "modified"), originalChanges }, maximumCachedPageResults);
             applyPageResult(pageNumber);
             if (originalPage && originalPage > 0) {
-                post({ type: "diff.pageResult", sessionId: currentSessionId, pageNumber: originalPage, originalChanges });
+                vscodeApi.postMessage({ type: "diff.pageResult", sessionId: currentSessionId, pageNumber: originalPage, originalChanges });
             }
             return result;
         } catch (error) {
@@ -591,74 +481,24 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         if (!modifiedDocument) {
             throw new Error("The modified PDF is not loaded.");
         }
-        if (originalIsEmptyRevision || (originalPageNumber !== undefined && originalPageNumber < 0)) {
+        if (originalIsMissingRevision || (originalPageNumber !== undefined && originalPageNumber < 0)) {
             return pageChangeResult("insert");
         }
         if (!originalDocument || !originalPageNumber) {
             throw new Error("The original PDF is not loaded.");
         }
+        const comparator = pageComparator;
         const [originalPage, modifiedPage] = await Promise.all([
             originalDocument.getPage(originalPageNumber),
             modifiedDocument.getPage(pageNumber)
         ]);
-        const originalViewport = originalPage.getViewport({ scale: 1 });
-        const modifiedViewport = modifiedPage.getViewport({ scale: 1 });
-        if (Math.abs(originalViewport.width - modifiedViewport.width) > 0.5
-            || Math.abs(originalViewport.height - modifiedViewport.height) > 0.5) {
-            return pageChangeResult("replace");
-        }
-
-        const largestDimension = Math.max(modifiedViewport.width, modifiedViewport.height);
-        const scale = Math.min(maxRenderScale, maxRenderDimension / largestDimension);
-        const textResult = await comparePageText(originalPage, modifiedPage, scale);
-        const [originalRaster, modifiedRaster] = await Promise.all([
-            renderPage(originalPage, scale),
-            renderPage(modifiedPage, scale)
-        ]);
-        const rasterResult = compareRasters(originalRaster, modifiedRaster);
-        return textResult
-            ? mergeTextAndRasterResults(textResult, rasterResult)
-            : rasterResult;
-    }
-
-    function pageChangeResult(kind: DiffChangeKind): PageDiffResult {
-        const region = fullPageRegion();
-        const originalRegions = kind === "insert" ? [] : [region];
-        const modifiedRegions = kind === "delete" ? [] : [region];
-        return {
-            changes: [{
-                id: "page-1",
-                kind,
-                originalRegions,
-                modifiedRegions,
-                strategy: "page"
-            }],
-            originalRegions,
-            modifiedRegions,
-            strategy: "page"
-        };
-    }
-
-    function rememberPageResult(
-        pageNumber: number,
-        changes: DiffSideChange[],
-        counterpartChanges?: DiffSideChange[]
-    ): void {
-        pageResults.delete(pageNumber);
-        pageResults.set(pageNumber, { changes, counterpartChanges });
-        while (pageResults.size > maximumCachedPageResults) {
-            const oldestPage = pageResults.keys().next().value;
-            if (oldestPage === undefined) {
-                return;
-            }
-            pageResults.delete(oldestPage);
-        }
+        return comparator.compare(originalPage, modifiedPage);
     }
 
     function sideChanges(
         result: PageDiffResult,
         side: "original" | "modified"
-    ): DiffSideChange[] {
+    ): PdfDiffChange[] {
         return result.changes
             .map(change => ({
                 regions: side === "original" ? change.originalRegions : change.modifiedRegions
@@ -666,228 +506,15 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
             .filter(change => change.regions.length > 0);
     }
 
-    function readerHasBufferedPage(page: PdfJsPage): boolean {
-        const viewer = window.PDFViewerApplication.pdfViewer;
-        const view = viewer.getPageView(page.pageNumber - 1);
-        return !!view && view.pdfPage === page && viewer.getCachedPageViews().has(view);
-    }
-
-    async function renderPage(page: PdfJsPage, scale: number): Promise<RasterPage> {
-        const viewport = page.getViewport({ scale });
-        const width = Math.max(1, Math.ceil(viewport.width));
-        const height = Math.max(1, Math.ceil(viewport.height));
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        try {
-            const context = canvas.getContext("2d", { willReadFrequently: true });
-            if (!context) {
-                throw new Error("Could not create a canvas for PDF comparison.");
-            }
-            const annotations = readerHasBufferedPage(page)
-                ? await page.getAnnotations({ intent: "display" }).catch(() => undefined) : undefined;
-            await page.render({
-                canvasContext: context,
-                viewport,
-                // Share the reader's decoded images when no separate annotation appearances need painting.
-                annotationMode: annotations?.every(annotation => annotation.subtype === "Link")
-                    ? pdfjsLib.AnnotationMode.ENABLE_FORMS : pdfjsLib.AnnotationMode.ENABLE,
-                background: "rgb(255, 255, 255)"
-            }).promise;
-            return { width, height, pixels: context.getImageData(0, 0, width, height).data };
-        } finally {
-            canvas.width = canvas.height = 0;
-            if (!readerHasBufferedPage(page)) {
-                page.cleanup();
-            }
-        }
-    }
-
-    function getComparisonText(page: PdfJsPage): Promise<PdfJsTextContent> {
-        let text = comparisonText.get(page);
-        if (!text) {
-            text = page.getTextContent();
-            comparisonText.set(page, text);
-            if (comparisonText.size > 32) {
-                comparisonText.delete(comparisonText.keys().next().value!);
-            }
-        }
-        return text;
-    }
-
-    async function pageSignature(page: PdfJsPage): Promise<string> {
-        const viewport = page.getViewport({ scale: 1 });
-        const content = await getComparisonText(page).catch(() => null);
-        let hash = 2166136261;
-        let textLength = 0, bodyLength = 0;
-        let bodyTop = viewport.height, bodyBottom = 0;
-        const folios: { x: number; y: number; width: number; height: number }[] = [];
-        for (const item of content?.items ?? []) {
-            const value = item.str?.replace(/\s+/gu, "") ?? "";
-            if (!value) {
-                continue;
-            }
-            if (item.transform) {
-                const [x, y] = viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
-                if (y >= viewport.height * 0.12 && y <= viewport.height * 0.88) {
-                    bodyLength += value.length;
-                    bodyTop = Math.min(bodyTop, y);
-                    bodyBottom = Math.max(bodyBottom, y);
-                } else if (/^\d+$/.test(value)) {
-                    // Exclude printed page numbers from both the text and the thumbnail.
-                    folios.push({ x, y, width: (item.width ?? 0) * viewport.userUnit,
-                        height: Math.hypot(item.transform[2], item.transform[3]) * viewport.userUnit });
-                    continue;
-                }
-            }
-            textLength += value.length;
-            for (let i = 0; i < value.length; i++) {
-                hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
-            }
-        }
-        // A running title alone cannot distinguish a sequence of figure pages.
-        if (bodyLength >= 32 && bodyBottom - bodyTop >= viewport.height * 0.03) {
-            return `text:${textLength}:${hash}`;
-        }
-        const scale = 48 / Math.max(viewport.width, viewport.height);
-        const raster = await renderPage(page, scale);
-        for (const { x, y, width, height } of folios) {
-            const left = Math.max(0, Math.floor(x * scale) - 1);
-            const right = Math.min(raster.width, Math.ceil((x + width) * scale) + 1);
-            if (right <= left) {
-                continue;
-            }
-            const bottom = Math.min(raster.height, Math.ceil((y + height * 0.3) * scale) + 1);
-            for (let row = Math.max(0, Math.floor((y - height) * scale) - 1); row < bottom; row++) {
-                raster.pixels.fill(255, (row * raster.width + left) * 4, (row * raster.width + right) * 4);
-            }
-        }
-        for (const channel of raster.pixels) {
-            hash = Math.imul(hash ^ channel, 16777619);
-        }
-        return `image:${raster.width}:${raster.height}:${hash}`;
-    }
-
-    async function comparePageText(
-        originalPage: PdfJsPage,
-        modifiedPage: PdfJsPage,
-        scale: number
-    ): Promise<PageDiffResult | null> {
-        try {
-            const [originalContent, modifiedContent] = await Promise.all([
-                getComparisonText(originalPage),
-                getComparisonText(modifiedPage)
-            ]);
-            const originalViewport = originalPage.getViewport({ scale });
-            const modifiedViewport = modifiedPage.getViewport({ scale });
-            const originalTokens = collectTextTokens(originalContent, originalViewport);
-            if (!originalTokens) {
-                return null;
-            }
-            const modifiedTokens = collectTextTokens(modifiedContent, modifiedViewport);
-            if (!modifiedTokens) {
-                return null;
-            }
-            return compareTextTokens(
-                originalTokens,
-                modifiedTokens,
-                originalViewport.width,
-                originalViewport.height,
-                modifiedViewport.width,
-                modifiedViewport.height
-            );
-        } catch (error) {
-            console.warn("Could not compare PDF text. Falling back to page rendering.", error);
-            return null;
-        }
-    }
-
-    function collectTextTokens(content: PdfJsTextContent, viewport: PdfJsViewport): TextToken[] | null {
-        const tokens: TextToken[] = [];
-        for (const item of content.items) {
-            if (typeof item.str !== "string" || !item.str.trim() || !Array.isArray(item.transform)) {
-                continue;
-            }
-
-            const transform = pdfjsLib.Util.transform(viewport.transform, item.transform);
-            const itemWidth = Math.abs(Number(item.width) * viewport.scale);
-            const fontHeight = Math.max(1, Math.hypot(transform[2], transform[3]));
-            const style = item.fontName ? content.styles?.[item.fontName] : undefined;
-            const ascentRatio = style?.ascent
-                ?? (style?.descent !== undefined ? 1 + style.descent : 0.8);
-            const fallbackTop = -fontHeight * ascentRatio;
-            const fallbackBottom = fallbackTop + fontHeight;
-            const context = getTextMetricsContext();
-            const fontFamily = style?.fontFamily?.trim();
-            if (context && fontFamily) {
-                context.font = `${fontHeight}px ${fontFamily}`;
-            }
-            const measuredWidth = context && fontFamily
-                ? context.measureText(item.str).width
-                : 0;
-            const matches = item.str.matchAll(/\S+/gu);
-            for (const match of matches) {
-                if (tokens.length >= maximumTextTokensPerPage) {
-                    return null;
-                }
-                const start = match.index;
-                const end = start + match[0].length;
-                let leftRatio = start / item.str.length;
-                let rightRatio = end / item.str.length;
-                let topOffset = fallbackTop;
-                let bottomOffset = fallbackBottom;
-                if (context && measuredWidth > 0) {
-                    const prefixWidth = context.measureText(item.str.slice(0, start)).width;
-                    const tokenMetrics = context.measureText(match[0]);
-                    const inkLeft = prefixWidth - tokenMetrics.actualBoundingBoxLeft;
-                    const inkRight = prefixWidth + tokenMetrics.actualBoundingBoxRight;
-                    if (Number.isFinite(inkLeft) && Number.isFinite(inkRight) && inkRight > inkLeft) {
-                        leftRatio = inkLeft / measuredWidth;
-                        rightRatio = inkRight / measuredWidth;
-                    } else if (tokenMetrics.width > 0) {
-                        leftRatio = prefixWidth / measuredWidth;
-                        rightRatio = (prefixWidth + tokenMetrics.width) / measuredWidth;
-                    }
-                    const inkTop = -tokenMetrics.actualBoundingBoxAscent;
-                    const inkBottom = tokenMetrics.actualBoundingBoxDescent;
-                    if (Number.isFinite(inkTop) && Number.isFinite(inkBottom) && inkBottom > inkTop) {
-                        topOffset = inkTop;
-                        bottomOffset = inkBottom;
-                    }
-                }
-                const left = transform[4] + itemWidth * leftRatio;
-                const right = transform[4] + itemWidth * rightRatio;
-                const top = transform[5] + topOffset;
-                const bottom = transform[5] + bottomOffset;
-                tokens.push({
-                    text: match[0].normalize(),
-                    left: Math.min(left, right),
-                    top: Math.min(top, bottom),
-                    right: Math.max(left, right),
-                    bottom: Math.max(top, bottom),
-                    changedPixels: 1
-                });
-            }
-        }
-        return tokens;
-    }
-
-    function getTextMetricsContext(): CanvasRenderingContext2D | null {
-        if (textMetricsContext === undefined) {
-            textMetricsContext = document.createElement("canvas").getContext("2d");
-        }
-        return textMetricsContext;
-    }
-
-    function applyForwardedPage(message: DiffApplyPageMessage): void {
+    function applyForwardedPage(message: ExtensionMessage<"diff.applyPage">): void {
         if (config.diffRole !== "original" || message.sessionId !== currentSessionId) {
             return;
         }
-        rememberPageResult(message.pageNumber, message.changes);
+        setRecentEntry(pageResults, message.pageNumber, { changes: message.changes }, maximumCachedPageResults);
         applyPageResult(message.pageNumber);
     }
 
-    function applyRemovedPageRange(message: DiffRemovedPageRangeMessage): void {
+    function applyRemovedPageRange(message: ExtensionMessage<"diff.setRemovedPageRange">): void {
         if (config.diffRole !== "original" || message.sessionId !== currentSessionId) {
             return;
         }
@@ -895,7 +522,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
             fromPage: message.fromPage,
             toPage: message.toPage
         });
-        requestApplyComparisonPages(false);
+        queueVisiblePages();
     }
 
     function applyPageResult(pageNumber: number): void {
@@ -926,7 +553,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         }
     }
 
-    function changesForPage(pageNumber: number): DiffSideChange[] | undefined {
+    function changesForPage(pageNumber: number): PdfDiffChange[] | undefined {
         if (removedPageRanges.some(range => pageNumber >= range.fromPage && pageNumber <= range.toPage)) {
             return [{
                 regions: [fullPageRegion()]
@@ -935,7 +562,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         return pageResults.get(pageNumber)?.changes;
     }
 
-    function navigateChange(message: DiffNavigateMessage): void {
+    function navigateChange(message: ExtensionMessage<"diff.navigate">): void {
         if (!enabled || message.sessionId !== currentSessionId || !config.diffRole) {
             return;
         }
@@ -952,7 +579,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         const selectedIndex = selectedChange?.pageNumber === pageNumber
             ? selectedChange.index
             : undefined;
-        const localIndex = nextDiffRegionIndex(changes?.length ?? 0, selectedIndex, message.direction);
+        const localIndex = nextDiffChangeIndex(changes?.length ?? 0, selectedIndex, message.direction);
         if (localIndex !== undefined && changes) {
             revealChange(pageNumber, localIndex, changes);
             return;
@@ -970,11 +597,10 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
                 return;
             }
             scheduleScanFeedback();
-            post({
+            vscodeApi.postMessage({
                 type: "diff.navigationRequest",
                 sessionId: currentSessionId,
                 requestId,
-                role: "original",
                 direction: message.direction,
                 startPage: unresolvedPage
             });
@@ -985,10 +611,9 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         void scanForChange({
             sessionId: currentSessionId,
             requestId,
-            role: "modified",
             direction: message.direction,
             startPage
-        }, false);
+        }, "modified");
     }
 
     function navigateKnownOriginalPages(
@@ -1016,24 +641,24 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         return null;
     }
 
-    function scanForForwardedChange(message: DiffScanForChangeMessage): void {
+    function scanForForwardedChange(message: ExtensionMessage<"diff.scanForChange">): void {
         if (config.diffRole !== "modified" || message.sessionId !== currentSessionId) {
             return;
         }
         updateStatus();
-        void scanForChange(message, true);
+        void scanForChange(message, "original");
     }
 
     async function scanForChange(
-        request: Omit<DiffScanForChangeMessage, "type">,
-        forwardResult: boolean
+        request: DiffScanRequest,
+        requestingSide: AcademicDiffRole
     ): Promise<void> {
         const currentScanGeneration = ++scanGeneration;
         if (originalLoadingTask && !originalDocument) {
             await originalLoadingTask.promise.catch(() => undefined);
         }
         const modifiedDocument = window.PDFViewerApplication.pdfDocument;
-        const lastPage = request.role === "original"
+        const lastPage = requestingSide === "original"
             ? originalDocument?.numPages ?? 0
             : modifiedDocument?.numPages ?? 0;
         const target = await findNextDiffPage(
@@ -1041,7 +666,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
             lastPage,
             request.direction,
             async pageNumber => {
-                const modifiedPage = request.role === "original"
+                const modifiedPage = requestingSide === "original"
                     ? await alignment?.resolve("original", pageNumber).catch(error => {
                         if (isCurrentScan(request.sessionId, currentScanGeneration)) {
                             failComparison(error);
@@ -1062,37 +687,36 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
                 );
                 if (!result
                     || !isCurrentScan(request.sessionId, currentScanGeneration)
-                    || (!forwardResult && navigationGeneration !== request.requestId)) {
+                    || (requestingSide === "modified" && navigationGeneration !== request.requestId)) {
                     return undefined;
                 }
-                return request.role === "original"
+                return requestingSide === "original"
                     ? result.originalChanges
-                    : result.modifiedChanges;
+                    : result.changes;
             }
         );
         const current = isCurrentScan(request.sessionId, currentScanGeneration);
         if (!target || !current) {
             const exhausted = target === null && current && lastPage > 0;
             const status = exhausted ? (request.direction === "next" ? "noNext" : "noPrevious") : "idle";
-            if (forwardResult) {
-                post({ type: "diff.scanStatus", sessionId: request.sessionId, requestId: request.requestId, status });
+            if (requestingSide === "original") {
+                vscodeApi.postMessage({ type: "diff.scanStatus", sessionId: request.sessionId, requestId: request.requestId, status });
             } else if (current && navigationGeneration === request.requestId) {
                 updateStatus(status);
             }
             return;
         }
-        if (forwardResult) {
-            post({
+        if (requestingSide === "original") {
+            vscodeApi.postMessage({
                 type: "diff.navigationResult",
                 sessionId: request.sessionId,
                 requestId: request.requestId,
-                role: request.role,
                 pageNumber: target.pageNumber,
                 index: target.index,
-                changes: target.regions
+                changes: target.changes
             });
         } else {
-            revealChange(target.pageNumber, target.index, target.regions);
+            revealChange(target.pageNumber, target.index, target.changes);
         }
     }
 
@@ -1100,28 +724,29 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         pageNumber: number,
         sessionId: number,
         currentScanGeneration: number
-    ): Promise<{
-        originalChanges: DiffSideChange[];
-        modifiedChanges: DiffSideChange[];
-    } | undefined> {
-        if (!modifiedDocumentReady || (!originalDocument && !originalIsEmptyRevision)) {
+    ): Promise<CachedPageChanges | undefined> {
+        if (!modifiedDocumentReady || (!originalDocument && !originalIsMissingRevision)) {
             return undefined;
         }
+        const completedChanges = () => {
+            const cached = pageResults.get(pageNumber);
+            return cached?.originalChanges !== undefined ? cached : undefined;
+        };
         pageScheduler.removeQueued(pageNumber);
         while (isCurrentScan(sessionId, currentScanGeneration)) {
-            const cached = cachedComparison(pageNumber);
+            const cached = completedChanges();
             if (cached) {
                 return cached;
             }
             const pending = pendingPages.get(pageNumber);
             if (pending) {
                 await pending;
-                return isCurrentScan(sessionId, currentScanGeneration) ? cachedComparison(pageNumber) : undefined;
+                return isCurrentScan(sessionId, currentScanGeneration) ? completedChanges() : undefined;
             }
             const scheduled = pageScheduler.startImmediately(pageNumber);
             if (scheduled) {
                 const result = await startPageComparison(scheduled);
-                return result ? cachedComparison(pageNumber) : undefined;
+                return result ? completedChanges() : undefined;
             }
             if (!activePageTasks.size) {
                 break;
@@ -1131,32 +756,23 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         return undefined;
     }
 
-    function cachedComparison(
-        pageNumber: number
-    ): { originalChanges: DiffSideChange[]; modifiedChanges: DiffSideChange[] } | undefined {
-        const cached = pageResults.get(pageNumber);
-        return cached?.counterpartChanges !== undefined
-            ? { originalChanges: cached.counterpartChanges, modifiedChanges: cached.changes }
-            : undefined;
-    }
-
     function isCurrentScan(sessionId: number, currentScanGeneration: number): boolean {
         return enabled
             && currentSessionId === sessionId
             && scanGeneration === currentScanGeneration;
     }
 
-    function applyForwardedNavigation(message: DiffRevealChangeMessage): void {
+    function applyForwardedNavigation(message: ExtensionMessage<"diff.revealChange">): void {
         if (config.diffRole !== "original"
             || message.sessionId !== currentSessionId
             || message.requestId !== navigationGeneration) {
             return;
         }
-        rememberPageResult(message.pageNumber, message.changes);
+        setRecentEntry(pageResults, message.pageNumber, { changes: message.changes }, maximumCachedPageResults);
         revealChange(message.pageNumber, message.index, message.changes);
     }
 
-    function revealChange(pageNumber: number, index: number, changes: DiffSideChange[]): void {
+    function revealChange(pageNumber: number, index: number, changes: PdfDiffChange[]): void {
         const viewer = window.PDFViewerApplication.pdfViewer;
         if (index < 0 || index >= changes.length || pageNumber > viewer.pagesCount) {
             return;
@@ -1228,7 +844,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         }
         const focus = () => {
             if (latestDocumentLoadId) {
-                post({ type: "diff.focus", loadId: latestDocumentLoadId });
+                vscodeApi.postMessage({ type: "diff.focus", loadId: latestDocumentLoadId });
             }
         };
         window.addEventListener("focus", focus);
@@ -1246,11 +862,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         }
         scrollSyncFrame = window.requestAnimationFrame(() => {
             scrollSyncFrame = null;
-            if (config.diffRole === "modified") {
-                requestScheduledComparisonPages(false);
-            } else if (config.diffRole === "original") {
-                requestApplyComparisonPages(true);
-            }
+            queueVisiblePages(false);
             if (applyingRemoteScroll || documentState !== "ready") {
                 return;
             }
@@ -1260,7 +872,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
             }
             lastSentScrollAnchor = anchor;
             withScrollPage("modified", anchor.pageNumber, pageNumber => {
-                post({ type: "diff.scroll", loadId: latestDocumentLoadId, ...anchor, pageNumber });
+                vscodeApi.postMessage({ type: "diff.scroll", loadId: latestDocumentLoadId, ...anchor, pageNumber });
             });
         });
     }
@@ -1319,7 +931,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
             && Math.abs(first.documentRatio - second.documentRatio) < 0.0005;
     }
 
-    function applySynchronizedScroll(message: DiffApplyScrollMessage): void {
+    function applySynchronizedScroll(message: ExtensionMessage<"diff.applyScroll">): void {
         if (!config.diffRole || documentState !== "ready" || message.loadId !== latestDocumentLoadId) {
             return;
         }
@@ -1337,7 +949,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         if (!alignment) {
             if (!enabled && !alignmentRequested) {
                 alignmentRequested = true;
-                post({ type: "diff.requestAlignment", loadId: latestDocumentLoadId });
+                vscodeApi.postMessage({ type: "diff.requestAlignment", loadId: latestDocumentLoadId });
             }
             resumeScroll = () => {
                 if (id === scrollRequest) {
@@ -1365,7 +977,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         });
     }
 
-    function scrollToAnchor(message: DiffApplyScrollMessage, pageNumber: number): void {
+    function scrollToAnchor(message: ExtensionMessage<"diff.applyScroll">, pageNumber: number): void {
         const viewer = window.PDFViewerApplication.pdfViewer;
         if (viewer.pagesCount < 1) {
             return;
@@ -1410,7 +1022,7 @@ import { PageAlignment } from "./pdfDiffPageAlignment.mjs";
         return Math.min(1, Math.max(0, value));
     }
 
-    function applyOverlay(pageNumber: number, changes: DiffSideChange[]): void {
+    function applyOverlay(pageNumber: number, changes: PdfDiffChange[]): void {
         const pageView = window.PDFViewerApplication.pdfViewer?.getPageView(pageNumber - 1);
         const pageElement = pageView?.div as HTMLElement | undefined;
         if (!pageElement) {

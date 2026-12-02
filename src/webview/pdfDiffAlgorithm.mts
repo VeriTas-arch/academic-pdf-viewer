@@ -1,14 +1,11 @@
+import { maximumRegionsPerPage, type PdfDiffRegion as DiffRegion } from "../shared/protocol.ts";
+
+export type { DiffRegion };
+
 export interface RasterPage {
     width: number;
     height: number;
     pixels: Uint8ClampedArray;
-}
-
-export interface DiffRegion {
-    left: number;
-    top: number;
-    width: number;
-    height: number;
 }
 
 export type DiffChangeKind = "insert" | "delete" | "replace";
@@ -29,46 +26,46 @@ export interface PageDiffResult {
     strategy: DiffStrategy;
 }
 
-export function nextDiffRegionIndex(
-    regionCount: number,
+export function nextDiffChangeIndex(
+    changeCount: number,
     selectedIndex: number | undefined,
     direction: "next" | "previous"
 ): number | undefined {
-    if (regionCount < 1) {
+    if (changeCount < 1) {
         return undefined;
     }
     if (selectedIndex === undefined) {
-        return direction === "next" ? 0 : regionCount - 1;
+        return direction === "next" ? 0 : changeCount - 1;
     }
     const index = direction === "next" ? selectedIndex + 1 : selectedIndex - 1;
-    return index >= 0 && index < regionCount ? index : undefined;
+    return index >= 0 && index < changeCount ? index : undefined;
 }
 
 export interface DiffPageNavigationTarget<T> {
     pageNumber: number;
     index: number;
-    regions: T[];
+    changes: T[];
 }
 
 export async function findNextDiffPage<T>(
     startPage: number,
     lastPage: number,
     direction: "next" | "previous",
-    loadRegions: (pageNumber: number) => Promise<T[] | undefined>
+    loadChanges: (pageNumber: number) => Promise<T[] | undefined>
 ): Promise<DiffPageNavigationTarget<T> | null | undefined> {
     const step = direction === "next" ? 1 : -1;
     for (let pageNumber = startPage;
         pageNumber >= 1 && pageNumber <= lastPage;
         pageNumber += step) {
-        const regions = await loadRegions(pageNumber);
-        if (regions === undefined) {
+        const changes = await loadChanges(pageNumber);
+        if (changes === undefined) {
             return undefined;
         }
-        if (regions.length > 0) {
+        if (changes.length > 0) {
             return {
                 pageNumber,
-                index: direction === "next" ? 0 : regions.length - 1,
-                regions
+                index: direction === "next" ? 0 : changes.length - 1,
+                changes
             };
         }
     }
@@ -99,15 +96,9 @@ export interface TextDiffChange {
     strategy: "text";
 }
 
-interface TextTokenMatch {
-    original: number;
-    modified: number;
-}
-
 interface DifferenceRun {
     left: number;
     right: number;
-    changedPixels: number;
     component: number;
 }
 
@@ -119,7 +110,7 @@ const colorDeltaThreshold = 60;
 const minimumChangedPixelsPerRegion = 3;
 const maximumRunsPerPage = 20000;
 const maximumComponentsToMerge = 1000;
-export const maximumRegionsPerPage = 200;
+export { maximumRegionsPerPage };
 const horizontalMergeDistance = 6;
 const verticalMergeDistance = 3;
 const regionPadding = 2;
@@ -130,7 +121,7 @@ const minimumPairedRegionHeightRatio = 0.6;
 
 export function compareRasters(original: RasterPage, modified: RasterPage): PageDiffResult {
     if (original.width !== modified.width || original.height !== modified.height) {
-        return symmetricResult([fullPageRegion()], "page");
+        return pageChangeResult("replace");
     }
 
     const components: DifferenceComponent[] = [];
@@ -140,7 +131,7 @@ export function compareRasters(original: RasterPage, modified: RasterPage): Page
         const currentRuns = collectChangedRuns(original, modified, y);
         totalRuns += currentRuns.length;
         if (totalRuns > maximumRunsPerPage) {
-            return symmetricResult([fullPageRegion()], "page");
+            return pageChangeResult("replace");
         }
         connectRuns(currentRuns, previousRuns, y, components);
         previousRuns = currentRuns;
@@ -157,7 +148,7 @@ export function compareRasters(original: RasterPage, modified: RasterPage): Page
             changedPixels: component.changedPixels
         }));
     if (pixelRegions.length === 0) {
-        return symmetricResult([], "raster");
+        return rasterPageResult([]);
     }
 
     pixelRegions = pixelRegions.length <= maximumComponentsToMerge
@@ -171,29 +162,7 @@ export function compareRasters(original: RasterPage, modified: RasterPage): Page
         modified.width,
         modified.height
     ));
-    return symmetricResult(regions, "raster");
-}
-
-export function compareTextTokens(
-    original: TextToken[],
-    modified: TextToken[],
-    originalPageWidth: number,
-    originalPageHeight: number,
-    modifiedPageWidth: number,
-    modifiedPageHeight: number
-): PageDiffResult | null {
-    const changes = compareTextTokenChanges(original, modified);
-    if (!changes) {
-        return null;
-    }
-
-    return textResult(
-        changes,
-        originalPageWidth,
-        originalPageHeight,
-        modifiedPageWidth,
-        modifiedPageHeight
-    );
+    return rasterPageResult(regions);
 }
 
 export function mergeTextAndRasterResults(
@@ -249,7 +218,8 @@ function isRegionCovered(region: DiffRegion, coverage: DiffRegion[]): boolean {
         top: Math.max(region.top, candidate.top - tolerance),
         right: Math.min(regionRight, candidate.left + candidate.width + tolerance),
         bottom: Math.min(regionBottom, candidate.top + candidate.height + tolerance)
-    })).filter(candidate => candidate.right > candidate.left && candidate.bottom > candidate.top);
+    })).filter(candidate => candidate.right > candidate.left && candidate.bottom > candidate.top)
+        .sort((first, second) => first.top - second.top);
     if (clippedCoverage.length === 0) {
         return false;
     }
@@ -260,14 +230,13 @@ function isRegionCovered(region: DiffRegion, coverage: DiffRegion[]): boolean {
     for (let index = 0; index < xCoordinates.length - 1; index += 1) {
         const left = xCoordinates[index];
         const right = xCoordinates[index + 1];
-        const intervals = clippedCoverage
-            .filter(candidate => candidate.left < right && candidate.right > left)
-            .map(candidate => ({ top: candidate.top, bottom: candidate.bottom }))
-            .sort((first, second) => first.top - second.top);
         let coveredHeight = 0;
         let intervalTop = 0;
         let intervalBottom = 0;
-        for (const interval of intervals) {
+        for (const interval of clippedCoverage) {
+            if (interval.left >= right || interval.right <= left) {
+                continue;
+            }
             if (interval.top > intervalBottom) {
                 coveredHeight += Math.max(0, intervalBottom - intervalTop);
                 intervalTop = interval.top;
@@ -288,16 +257,15 @@ function alignVisualRegionsToTextLines(
     textRegions: DiffRegion[]
 ): DiffRegion[] {
     return regions.map(region => {
-        const sameLine = textRegions.filter(textRegion => normalizedRegionsShareTextLine(
-            region,
-            textRegion
-        ));
-        if (sameLine.length === 0) {
-            return region;
+        let top = Infinity;
+        let bottom = -Infinity;
+        for (const text of textRegions) {
+            if (normalizedRegionsShareTextLine(region, text)) {
+                top = Math.min(top, text.top);
+                bottom = Math.max(bottom, text.top + text.height);
+            }
         }
-        const top = Math.min(...sameLine.map(textRegion => textRegion.top));
-        const bottom = Math.max(...sameLine.map(textRegion => textRegion.top + textRegion.height));
-        return { ...region, top, height: bottom - top };
+        return top === Infinity ? region : { ...region, top, height: bottom - top };
     });
 }
 
@@ -316,49 +284,86 @@ export function compareTextTokenChanges(
     original: TextToken[],
     modified: TextToken[]
 ): TextDiffChange[] | null {
-    if (original.length > maximumTextTokensPerPage
-        || modified.length > maximumTextTokensPerPage
-        || original.length === 0 && modified.length === 0
-        || textTokensEqual(original, modified)) {
+    if (original.length > maximumTextTokensPerPage || modified.length > maximumTextTokensPerPage) {
+        return null;
+    }
+    const shorterLength = Math.min(original.length, modified.length);
+    let start = 0;
+    while (start < shorterLength && original[start].text === modified[start].text) {
+        start++;
+    }
+    if (start === original.length && start === modified.length) {
+        return null;
+    }
+    let originalEnd = original.length;
+    let modifiedEnd = modified.length;
+    while (originalEnd > start && modifiedEnd > start && original[originalEnd - 1].text === modified[modifiedEnd - 1].text) {
+        originalEnd--;
+        modifiedEnd--;
+    }
+
+    const oldTokens = original.slice(start, originalEnd);
+    const newTokens = modified.slice(start, modifiedEnd);
+    if (!oldTokens.length || !newTokens.length) {
+        return [createTextChange(0, oldTokens, newTokens)];
+    }
+
+    const { matchCount, moveLeft } = textMatchDirections(oldTokens, newTokens);
+    const unchangedEnds = start + original.length - originalEnd;
+    if ((unchangedEnds + matchCount) / shorterLength < minimumTextMatchRatio) {
         return null;
     }
 
-    if (original.length === 0) {
-        return [createTextChange(0, [], modified)];
+    const gaps: { original: TextToken[]; modified: TextToken[] }[] = [];
+    let oldIndex = oldTokens.length, newIndex = newTokens.length;
+    let oldGapEnd = oldIndex, newGapEnd = newIndex;
+    const recordGap = (oldStart: number, newStart: number) => {
+        if (oldStart < oldGapEnd || newStart < newGapEnd) {
+            gaps.push({ original: oldTokens.slice(oldStart, oldGapEnd), modified: newTokens.slice(newStart, newGapEnd) });
+        }
+    };
+    while (oldIndex > 0 && newIndex > 0) {
+        if (oldTokens[oldIndex - 1].text === newTokens[newIndex - 1].text) {
+            recordGap(oldIndex, newIndex);
+            oldIndex--;
+            newIndex--;
+            oldGapEnd = oldIndex;
+            newGapEnd = newIndex;
+        } else if (moveLeft[(oldIndex - 1) * newTokens.length + newIndex - 1]) {
+            newIndex--;
+        } else {
+            oldIndex--;
+        }
     }
-    if (modified.length === 0) {
-        return [createTextChange(0, original, [])];
-    }
-
-    const matches = findTextTokenMatches(original, modified);
-    if (matches.length / Math.min(original.length, modified.length) < minimumTextMatchRatio) {
-        return null;
-    }
-
-    return collectTextChanges(original, modified, matches);
+    recordGap(0, 0);
+    return gaps.reverse().map((gap, index) => createTextChange(index, gap.original, gap.modified));
 }
 
-function textResult(
-    changes: TextDiffChange[],
+export function compareTextTokens(
+    original: TextToken[],
+    modified: TextToken[],
     originalPageWidth: number,
     originalPageHeight: number,
     modifiedPageWidth: number,
     modifiedPageHeight: number
-): PageDiffResult {
-    const synchronizedChanges = synchronizePairedTextChangeHeights(
-        changes,
-        originalPageWidth,
-        originalPageHeight,
-        modifiedPageWidth,
-        modifiedPageHeight
-    );
-    let normalizedChanges = normalizeTextChanges(
-        synchronizedChanges,
-        originalPageWidth,
-        originalPageHeight,
-        modifiedPageWidth,
-        modifiedPageHeight
-    );
+): PageDiffResult | null {
+    const changes = compareTextTokenChanges(original, modified);
+    if (!changes) {
+        return null;
+    }
+    const differentPageSize = Math.abs(originalPageWidth - modifiedPageWidth) > 0.5
+        || Math.abs(originalPageHeight - modifiedPageHeight) > 0.5;
+    const synchronizedChanges = differentPageSize ? changes : changes.map(synchronizePixelChangeHeights);
+    const left = normalizeTaggedTextRegions(synchronizedChanges, "original", originalPageWidth, originalPageHeight);
+    const right = normalizeTaggedTextRegions(synchronizedChanges, "modified", modifiedPageWidth, modifiedPageHeight);
+    let normalizedChanges = synchronizedChanges.map(({ id, kind }): PageDiffChange => {
+        const originalRegions = left.get(id) ?? [];
+        const modifiedRegions = right.get(id) ?? [];
+        if (!differentPageSize && kind === "replace" && originalRegions.length === modifiedRegions.length) {
+            synchronizeNormalizedHeights(originalRegions, modifiedRegions, originalPageHeight, modifiedPageHeight);
+        }
+        return { id, kind, originalRegions, modifiedRegions, strategy: "text" };
+    });
     let originalRegions = normalizedChanges.flatMap(change => change.originalRegions);
     let modifiedRegions = normalizedChanges.flatMap(change => change.modifiedRegions);
     if (originalRegions.length > maximumRegionsPerPage
@@ -389,72 +394,25 @@ function textResult(
     };
 }
 
-interface TaggedPixelRegion extends PixelRegion {
-    changeId: string;
-}
-
-function normalizeTextChanges(
-    changes: TextDiffChange[],
-    originalPageWidth: number,
+function synchronizeNormalizedHeights(
+    originalRegions: DiffRegion[],
+    modifiedRegions: DiffRegion[],
     originalPageHeight: number,
-    modifiedPageWidth: number,
     modifiedPageHeight: number
-): PageDiffChange[] {
-    const original = normalizeTaggedTextRegions(changes, "original", originalPageWidth, originalPageHeight);
-    const modified = normalizeTaggedTextRegions(changes, "modified", modifiedPageWidth, modifiedPageHeight);
-    return changes.map(change => synchronizeNormalizedChangeHeights({
-        id: change.id,
-        kind: change.kind,
-        originalRegions: original.get(change.id) ?? [],
-        modifiedRegions: modified.get(change.id) ?? [],
-        strategy: "text"
-    }, originalPageWidth, originalPageHeight, modifiedPageWidth, modifiedPageHeight));
-}
-
-function synchronizeNormalizedChangeHeights(
-    change: PageDiffChange,
-    originalPageWidth: number,
-    originalPageHeight: number,
-    modifiedPageWidth: number,
-    modifiedPageHeight: number
-): PageDiffChange {
-    if (change.kind !== "replace"
-        || change.originalRegions.length === 0
-        || change.originalRegions.length !== change.modifiedRegions.length
-        || Math.abs(originalPageWidth - modifiedPageWidth) > 0.5
-        || Math.abs(originalPageHeight - modifiedPageHeight) > 0.5) {
-        return change;
-    }
-
-    const originalRegions = [...change.originalRegions];
-    const modifiedRegions = [...change.modifiedRegions];
+): void {
     for (let index = 0; index < originalRegions.length; index += 1) {
         const originalRegion = originalRegions[index];
         const modifiedRegion = modifiedRegions[index];
-        const originalHeight = originalRegion.height * originalPageHeight;
-        const modifiedHeight = modifiedRegion.height * modifiedPageHeight;
-        const minimumHeight = Math.min(originalHeight, modifiedHeight);
-        const maximumHeight = Math.max(originalHeight, modifiedHeight);
-        const originalCenter = (originalRegion.top + originalRegion.height / 2) * originalPageHeight;
-        const modifiedCenter = (modifiedRegion.top + modifiedRegion.height / 2) * modifiedPageHeight;
-        if (Math.abs(originalHeight - modifiedHeight) < 0.000001
-            || minimumHeight <= 0
-            || minimumHeight / maximumHeight < minimumPairedRegionHeightRatio
-            || Math.abs(originalCenter - modifiedCenter) > maximumHeight) {
-            continue;
+        const height = pairedRegionHeight(
+            originalRegion.height * originalPageHeight, modifiedRegion.height * modifiedPageHeight,
+            (originalRegion.top + originalRegion.height / 2) * originalPageHeight,
+            (modifiedRegion.top + modifiedRegion.height / 2) * modifiedPageHeight
+        );
+        if (height !== undefined) {
+            originalRegions[index] = resizeNormalizedRegionHeight(originalRegion, originalPageHeight, height);
+            modifiedRegions[index] = resizeNormalizedRegionHeight(modifiedRegion, modifiedPageHeight, height);
         }
-        originalRegions[index] = resizeNormalizedRegionHeight(
-            originalRegion,
-            originalPageHeight,
-            maximumHeight
-        );
-        modifiedRegions[index] = resizeNormalizedRegionHeight(
-            modifiedRegion,
-            modifiedPageHeight,
-            maximumHeight
-        );
     }
-    return { ...change, originalRegions, modifiedRegions };
 }
 
 function resizeNormalizedRegionHeight(
@@ -479,7 +437,7 @@ function normalizeTaggedTextRegions(
 ): Map<string, DiffRegion[]> {
     const tagged = changes.flatMap(change => prepareTextRegions(change[side]?.regions ?? [])
         .map(region => ({ ...region, changeId: change.id })));
-    const aligned = alignSameLineRegionHeights(tagged) as TaggedPixelRegion[];
+    const aligned = alignSameLineRegionHeights(tagged);
     const result = new Map<string, DiffRegion[]>();
     for (const region of aligned) {
         const regions = result.get(region.changeId) ?? [];
@@ -489,63 +447,38 @@ function normalizeTaggedTextRegions(
     return result;
 }
 
-function synchronizePairedTextChangeHeights(
-    changes: TextDiffChange[],
-    originalPageWidth: number,
-    originalPageHeight: number,
-    modifiedPageWidth: number,
-    modifiedPageHeight: number
-): TextDiffChange[] {
-    if (Math.abs(originalPageWidth - modifiedPageWidth) > 0.5
-        || Math.abs(originalPageHeight - modifiedPageHeight) > 0.5) {
-        return changes;
+function pairedRegionHeight(firstHeight: number, secondHeight: number, firstCenter: number, secondCenter: number): number | undefined {
+    const smaller = Math.min(firstHeight, secondHeight);
+    const larger = Math.max(firstHeight, secondHeight);
+    if (Math.abs(firstHeight - secondHeight) < 0.000001 || smaller <= 0
+        || smaller / larger < minimumPairedRegionHeightRatio || Math.abs(firstCenter - secondCenter) > larger) {
+        return undefined;
     }
+    return larger;
+}
 
-    return changes.map(change => {
-        if (change.kind !== "replace" || !change.original || !change.modified) {
-            return change;
+function synchronizePixelChangeHeights(change: TextDiffChange): TextDiffChange {
+    if (change.kind !== "replace" || !change.original || !change.modified) {
+        return change;
+    }
+    const original = prepareTextRegions(change.original.regions);
+    const modified = prepareTextRegions(change.modified.regions);
+    if (original.length !== modified.length) {
+        return change;
+    }
+    for (let index = 0; index < original.length; index += 1) {
+        const left = original[index];
+        const right = modified[index];
+        const height = pairedRegionHeight(
+            left.bottom - left.top, right.bottom - right.top,
+            (left.top + left.bottom) / 2, (right.top + right.bottom) / 2
+        );
+        if (height !== undefined) {
+            original[index] = resizePixelRegionHeight(left, height);
+            modified[index] = resizePixelRegionHeight(right, height);
         }
-        const original = prepareTextRegions(change.original.regions);
-        const modified = prepareTextRegions(change.modified.regions);
-        if (original.length !== modified.length) {
-            return change;
-        }
-
-        const synchronizedOriginal = [...original];
-        const synchronizedModified = [...modified];
-        for (let index = 0; index < original.length; index += 1) {
-            const originalRegion = original[index];
-            const modifiedRegion = modified[index];
-            const originalHeight = originalRegion.bottom - originalRegion.top;
-            const modifiedHeight = modifiedRegion.bottom - modifiedRegion.top;
-            const minimumHeight = Math.min(originalHeight, modifiedHeight);
-            const maximumHeight = Math.max(originalHeight, modifiedHeight);
-            const originalCenter = (originalRegion.top + originalRegion.bottom) / 2;
-            const modifiedCenter = (modifiedRegion.top + modifiedRegion.bottom) / 2;
-            if (Math.abs(originalHeight - modifiedHeight) < 0.000001) {
-                continue;
-            }
-            if (minimumHeight <= 0
-                || minimumHeight / maximumHeight < minimumPairedRegionHeightRatio
-                || Math.abs(originalCenter - modifiedCenter) > maximumHeight) {
-                continue;
-            }
-
-            synchronizedOriginal[index] = resizePixelRegionHeight(
-                originalRegion,
-                maximumHeight
-            );
-            synchronizedModified[index] = resizePixelRegionHeight(
-                modifiedRegion,
-                maximumHeight
-            );
-        }
-        return {
-            ...change,
-            original: { regions: synchronizedOriginal },
-            modified: { regions: synchronizedModified }
-        };
-    });
+    }
+    return { ...change, original: { regions: original }, modified: { regions: modified } };
 }
 
 function resizePixelRegionHeight(region: PixelRegion, pixelHeight: number): PixelRegion {
@@ -557,129 +490,42 @@ function resizePixelRegionHeight(region: PixelRegion, pixelHeight: number): Pixe
     };
 }
 
-function symmetricResult(
-    regions: DiffRegion[],
-    strategy: "page" | "raster"
-): PageDiffResult {
-    const changes = regions.map((region, index) => ({
-        id: `${strategy}-${index + 1}`,
-        kind: "replace" as const,
+function rasterPageResult(regions: DiffRegion[]): PageDiffResult {
+    const changes = regions.map((region, index): PageDiffChange => ({
+        id: `raster-${index + 1}`,
+        kind: "replace",
         originalRegions: [region],
         modifiedRegions: [region],
-        strategy
+        strategy: "raster"
     }));
     return {
         changes,
         originalRegions: regions,
         modifiedRegions: regions,
-        strategy
+        strategy: "raster"
     };
 }
 
-function textTokensEqual(original: TextToken[], modified: TextToken[]): boolean {
-    return original.length === modified.length
-        && original.every((token, index) => token.text === modified[index].text);
-}
-
-function findTextTokenMatches(original: TextToken[], modified: TextToken[]): TextTokenMatch[] {
-    let prefixLength = 0;
-    const maxPrefixLength = Math.min(original.length, modified.length);
-    while (prefixLength < maxPrefixLength
-        && original[prefixLength].text === modified[prefixLength].text) {
-        prefixLength += 1;
-    }
-
-    let originalSuffixLength = original.length;
-    let modifiedSuffixLength = modified.length;
-    while (originalSuffixLength > prefixLength
-        && modifiedSuffixLength > prefixLength
-        && original[originalSuffixLength - 1].text === modified[modifiedSuffixLength - 1].text) {
-        originalSuffixLength -= 1;
-        modifiedSuffixLength -= 1;
-    }
-
-    const trimmedOriginalLength = originalSuffixLength - prefixLength;
-    const trimmedModifiedLength = modifiedSuffixLength - prefixLength;
-    const lengths = Array.from(
-        { length: trimmedOriginalLength + 1 },
-        () => new Uint16Array(trimmedModifiedLength + 1)
-    );
-    for (let originalIndex = 1; originalIndex <= trimmedOriginalLength; originalIndex += 1) {
-        for (let modifiedIndex = 1; modifiedIndex <= trimmedModifiedLength; modifiedIndex += 1) {
-            const originalToken = original[prefixLength + originalIndex - 1];
-            const modifiedToken = modified[prefixLength + modifiedIndex - 1];
-            lengths[originalIndex][modifiedIndex] = originalToken.text === modifiedToken.text
-                ? lengths[originalIndex - 1][modifiedIndex - 1] + 1
-                : Math.max(
-                    lengths[originalIndex - 1][modifiedIndex],
-                    lengths[originalIndex][modifiedIndex - 1]
-                );
+function textMatchDirections(original: TextToken[], modified: TextToken[]) {
+    // Longest common subsequence lengths need only one row. During traceback
+    // equal words move diagonally, and a mismatch moves up unless left was strictly better.
+    const width = modified.length;
+    const lengths = new Uint16Array(width + 1);
+    const moveLeft = new Uint8Array(original.length * width);
+    for (let row = 0; row < original.length; row++) {
+        let diagonal = 0;
+        for (let column = 0; column < width; column++) {
+            const above = lengths[column + 1];
+            if (original[row].text === modified[column].text) {
+                lengths[column + 1] = diagonal + 1;
+            } else if (lengths[column] > above) {
+                lengths[column + 1] = lengths[column];
+                moveLeft[row * width + column] = 1;
+            }
+            diagonal = above;
         }
     }
-
-    const matches: TextTokenMatch[] = [];
-    for (let index = 0; index < prefixLength; index += 1) {
-        matches.push({ original: index, modified: index });
-    }
-
-    const middleMatches: TextTokenMatch[] = [];
-    let originalIndex = trimmedOriginalLength;
-    let modifiedIndex = trimmedModifiedLength;
-    while (originalIndex > 0 && modifiedIndex > 0) {
-        const originalToken = original[prefixLength + originalIndex - 1];
-        const modifiedToken = modified[prefixLength + modifiedIndex - 1];
-        if (originalToken.text === modifiedToken.text) {
-            middleMatches.push({
-                original: prefixLength + originalIndex - 1,
-                modified: prefixLength + modifiedIndex - 1,
-            });
-            originalIndex -= 1;
-            modifiedIndex -= 1;
-        } else if (lengths[originalIndex - 1][modifiedIndex]
-            >= lengths[originalIndex][modifiedIndex - 1]) {
-            originalIndex -= 1;
-        } else {
-            modifiedIndex -= 1;
-        }
-    }
-
-    for (let index = middleMatches.length - 1; index >= 0; index -= 1) {
-        matches.push(middleMatches[index]);
-    }
-    const suffixMatchCount = original.length - originalSuffixLength;
-    for (let index = 0; index < suffixMatchCount; index += 1) {
-        matches.push({
-            original: originalSuffixLength + index,
-            modified: modifiedSuffixLength + index,
-        });
-    }
-
-    return matches;
-}
-
-function collectTextChanges(
-    original: TextToken[],
-    modified: TextToken[],
-    matches: TextTokenMatch[]
-): TextDiffChange[] {
-    const changes: TextDiffChange[] = [];
-    let originalStart = 0;
-    let modifiedStart = 0;
-    for (let index = 0; index <= matches.length; index += 1) {
-        const match = matches[index];
-        const originalEnd = match?.original ?? original.length;
-        const modifiedEnd = match?.modified ?? modified.length;
-        const originalRegions = original.slice(originalStart, originalEnd);
-        const modifiedRegions = modified.slice(modifiedStart, modifiedEnd);
-        if (originalRegions.length > 0 || modifiedRegions.length > 0) {
-            changes.push(createTextChange(changes.length, originalRegions, modifiedRegions));
-        }
-        if (match) {
-            originalStart = match.original + 1;
-            modifiedStart = match.modified + 1;
-        }
-    }
-    return changes;
+    return { matchCount: lengths[width], moveLeft };
 }
 
 function createTextChange(
@@ -720,8 +566,8 @@ function prepareTextRegions(regions: PixelRegion[]): PixelRegion[] {
     return alignSameLineRegionHeights(mergeNearbyRegions(regions));
 }
 
-function alignSameLineRegionHeights(regions: PixelRegion[]): PixelRegion[] {
-    const groups: PixelRegion[][] = [];
+function alignSameLineRegionHeights<T extends PixelRegion>(regions: T[]): T[] {
+    const groups: T[][] = [];
     for (const region of regions) {
         const group = groups.find(candidate => candidate.some(
             member => regionsShareTextLine(member, region)
@@ -737,7 +583,11 @@ function alignSameLineRegionHeights(regions: PixelRegion[]): PixelRegion[] {
         const top = Math.min(...group.map(region => region.top));
         const bottom = Math.max(...group.map(region => region.bottom));
         return group.map(region => ({ ...region, top, bottom }));
-    }).sort((first, second) => first.top - second.top || first.left - second.left);
+    }).sort(compareRegionPosition);
+}
+
+function compareRegionPosition(first: PixelRegion, second: PixelRegion): number {
+    return first.top - second.top || first.left - second.left;
 }
 
 function regionsShareTextLine(first: PixelRegion, second: PixelRegion): boolean {
@@ -753,25 +603,21 @@ function regionsShareTextLine(first: PixelRegion, second: PixelRegion): boolean 
 
 export function mergeNearbyRegions(regions: PixelRegion[]): PixelRegion[] {
     const merged: PixelRegion[] = [];
-    const sorted = [...regions].sort((first, second) => first.top - second.top || first.left - second.left);
+    const sorted = [...regions].sort(compareRegionPosition);
     for (const region of sorted) {
         let current = region;
-        let mergedAnother: boolean;
-        do {
-            mergedAnother = false;
-            for (let index = 0; index < merged.length; index += 1) {
-                if (!shouldMergeRegions(merged[index], current)) {
-                    continue;
-                }
+        for (let index = 0; index < merged.length;) {
+            if (shouldMergeRegions(merged[index], current)) {
                 current = unionPixelRegions(merged[index], current);
                 merged.splice(index, 1);
-                mergedAnother = true;
-                break;
+                index = 0;
+            } else {
+                index += 1;
             }
-        } while (mergedAnother);
+        }
         merged.push(current);
     }
-    return merged.sort((first, second) => first.top - second.top || first.left - second.left);
+    return merged.sort(compareRegionPosition);
 }
 
 export function boundingPixelRegion(regions: PixelRegion[]): PixelRegion {
@@ -791,6 +637,24 @@ export function toNormalizedRegion(region: PixelRegion, pageWidth: number, pageH
     };
 }
 
+export function pageChangeResult(kind: DiffChangeKind): PageDiffResult {
+    const region = fullPageRegion();
+    const originalRegions = kind === "insert" ? [] : [region];
+    const modifiedRegions = kind === "delete" ? [] : [region];
+    return {
+        changes: [{
+            id: "page-1",
+            kind,
+            originalRegions,
+            modifiedRegions,
+            strategy: "page"
+        }],
+        originalRegions,
+        modifiedRegions,
+        strategy: "page"
+    };
+}
+
 export function fullPageRegion(): DiffRegion {
     return { left: 0.01, top: 0.01, width: 0.98, height: 0.98 };
 }
@@ -798,7 +662,6 @@ export function fullPageRegion(): DiffRegion {
 function collectChangedRuns(original: RasterPage, modified: RasterPage, row: number): DifferenceRun[] {
     const runs: DifferenceRun[] = [];
     let runStart = -1;
-    let runPixels = 0;
     for (let x = 0; x <= modified.width; x += 1) {
         let changed = false;
         if (x < modified.width) {
@@ -813,16 +676,9 @@ function collectChangedRuns(original: RasterPage, modified: RasterPage, row: num
             if (runStart < 0) {
                 runStart = x;
             }
-            runPixels += 1;
         } else if (runStart >= 0) {
-            runs.push({
-                left: runStart,
-                right: x,
-                changedPixels: runPixels,
-                component: -1
-            });
+            runs.push({ left: runStart, right: x, component: -1 });
             runStart = -1;
-            runPixels = 0;
         }
     }
     return runs;
@@ -846,49 +702,25 @@ function connectRuns(
             index < previousRuns.length && previousRuns[index].left <= run.right;
             index += 1) {
             const previousComponent = findComponent(components, previousRuns[index].component);
-            component = component < 0
-                ? previousComponent
-                : unionComponents(components, component, previousComponent);
+            if (component < 0) {
+                component = previousComponent;
+            } else if (previousComponent !== component) {
+                mergeComponentRoots(components, component, previousComponent);
+            }
         }
+        const changedPixels = run.right - run.left;
         if (component < 0) {
-            component = createComponent(components, run, row);
+            component = components.length;
+            components.push({ parent: component, left: run.left, right: run.right, top: row, bottom: row + 1, changedPixels });
         } else {
-            addRunToComponent(components, component, run, row);
+            const region = components[component];
+            region.left = Math.min(region.left, run.left);
+            region.right = Math.max(region.right, run.right);
+            region.bottom = row + 1;
+            region.changedPixels += changedPixels;
         }
-        run.component = findComponent(components, component);
+        run.component = component;
     }
-}
-
-function createComponent(
-    components: DifferenceComponent[],
-    run: DifferenceRun,
-    row: number
-): number {
-    const index = components.length;
-    components.push({
-        parent: index,
-        left: run.left,
-        top: row,
-        right: run.right,
-        bottom: row + 1,
-        changedPixels: run.changedPixels
-    });
-    return index;
-}
-
-function addRunToComponent(
-    components: DifferenceComponent[],
-    component: number,
-    run: DifferenceRun,
-    row: number
-): void {
-    const root = findComponent(components, component);
-    const region = components[root];
-    region.left = Math.min(region.left, run.left);
-    region.top = Math.min(region.top, row);
-    region.right = Math.max(region.right, run.right);
-    region.bottom = Math.max(region.bottom, row + 1);
-    region.changedPixels += run.changedPixels;
 }
 
 function findComponent(components: DifferenceComponent[], component: number): number {
@@ -904,17 +736,11 @@ function findComponent(components: DifferenceComponent[], component: number): nu
     return root;
 }
 
-function unionComponents(
+function mergeComponentRoots(
     components: DifferenceComponent[],
-    first: number,
-    second: number
-): number {
-    const firstRoot = findComponent(components, first);
-    const secondRoot = findComponent(components, second);
-    if (firstRoot === secondRoot) {
-        return firstRoot;
-    }
-
+    firstRoot: number,
+    secondRoot: number
+): void {
     const target = components[firstRoot];
     const source = components[secondRoot];
     source.parent = firstRoot;
@@ -923,7 +749,6 @@ function unionComponents(
     target.right = Math.max(target.right, source.right);
     target.bottom = Math.max(target.bottom, source.bottom);
     target.changedPixels += source.changedPixels;
-    return firstRoot;
 }
 
 function shouldMergeRegions(first: PixelRegion, second: PixelRegion): boolean {

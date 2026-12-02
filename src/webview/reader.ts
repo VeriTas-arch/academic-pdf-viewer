@@ -1,35 +1,20 @@
 /// <reference path="./globals.d.ts" />
 
-"use strict";
+import type { ExtensionToWebviewMessage, NavigationDirection } from "../shared/protocol.js";
+import { subscribe, vscodeApi } from "./extensionMessages.js";
+import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
 
 (function () {
-    type NavigationDirection = "back" | "forward";
-
-    type NavigationPoint = AcademicNavigationPoint;
-
-    interface SyncTexTextHint {
-        context: string;
-        offset: number;
-    }
-
-    interface SyncTexPointer extends Partial<SyncTexTextHint> {
-        pageNumber: number;
-        x: number;
-        y: number;
-    }
-
-    const { post, subscribe } = window.academicExtensionMessages;
     const pdfjsAdapter = window.academicPdfJsAdapter;
     const config = window.academicViewerConfiguration;
     if (!config.diffRole) {
-        post({ type: "webview.documentReady" });
+        vscodeApi.postMessage({ type: "webview.requestDocument" });
     }
     let defaultAltShortcuts = config.defaultAltShortcuts !== false;
     let mouseNavigationEnabled = config.mouseNavigationEnabled !== false;
     let mouseButtonMapping: AcademicMouseButtonMapping = config.mouseButtonMapping === "swapped" ? "swapped" : "standard";
-    let syncTexMode: "off" | "doubleclick" | "rightclick" = "off";
     window.addEventListener("academic-pdf-viewer-ready", () => {
-        post({ type: "webview.ready" });
+        vscodeApi.postMessage({ type: "webview.ready" });
     }, { once: true });
     window.addEventListener("keydown", handleViewerShortcutBoundary, true);
     window.addEventListener("drop", event => {
@@ -39,17 +24,10 @@
             event.stopPropagation();
         }
     }, true);
-    window.addEventListener("mousedown", handleMouseNavigation, true);
-    window.addEventListener("dblclick", handleSyncTexDoubleClick, true);
-    window.addEventListener("contextmenu", handleSyncTexContextMenu, true);
-    configureSyncTexMode(config.syncTexMode === "off" || config.syncTexMode === "rightclick" ? config.syncTexMode : "doubleclick");
-    subscribe(message => {
-        if (message.type === "synctex.configure") {
-            configureSyncTexMode(message.mode);
-        }
-    });
-    window.addEventListener("mouseup", consumeMouseNavigation, true);
-    window.addEventListener("auxclick", consumeMouseNavigation, true);
+    for (const type of ["mousedown", "mouseup", "auxclick"] as const) {
+        window.addEventListener(type, handleHistoryMouseButton, true);
+    }
+    installInverseSyncTex(config.syncTexMode);
     const pressedNavigationKeys = {
         back: false,
         forward: false
@@ -67,47 +45,30 @@
         clientY: number;
     }
 
-    class NavigationHistory {
-        _onNavigate: (location: NavigationPoint) => void;
-        _backStack: NavigationPoint[];
-        _forwardStack: NavigationPoint[];
+    let backStack: AcademicNavigationPoint[] = [];
+    let forwardStack: AcademicNavigationPoint[] = [];
 
-        constructor(onNavigate: (location: NavigationPoint) => void) {
-            this._onNavigate = onNavigate;
-            this._backStack = [];
-            this._forwardStack = [];
-        }
-
-        reset(state?: AcademicReaderState) {
-            this._backStack = state?.back ?? [];
-            this._forwardStack = state?.forward ?? [];
-        }
-
-        pushDeparture(location: NavigationPoint | null): void {
-            if (!location || locationsEqual(this._backStack[this._backStack.length - 1], location)) {
-                return;
-            }
-            this._backStack.push(location);
-            this._forwardStack = [];
-            saveReaderState();
-        }
-
-        go(direction: NavigationDirection, currentLocation: NavigationPoint | null): void {
-            const from = direction === "back" ? this._backStack : this._forwardStack;
-            const to = direction === "back" ? this._forwardStack : this._backStack;
-            const destination = from.pop();
-            if (!destination) {
-                return;
-            }
-            if (currentLocation && !locationsEqual(to.at(-1), currentLocation)) {
-                to.push(currentLocation);
-            }
-            this._onNavigate(destination);
-            saveReaderState();
-        }
+    function resetHistory(state?: AcademicReaderState): void {
+        backStack = state?.back ?? [];
+        forwardStack = state?.forward ?? [];
     }
 
-    function locationsEqual(a: NavigationPoint | undefined | null, b: NavigationPoint | undefined | null): boolean {
+    function restoreHistoryEntry(direction: NavigationDirection): void {
+        const from = direction === "back" ? backStack : forwardStack;
+        const to = direction === "back" ? forwardStack : backStack;
+        const destination = from.pop();
+        if (!destination) {
+            return;
+        }
+        const current = captureLocation();
+        if (current && !locationsEqual(to.at(-1), current)) {
+            to.push(current);
+        }
+        restoreLocation(destination);
+        saveReaderState();
+    }
+
+    function locationsEqual(a: AcademicNavigationPoint | undefined | null, b: AcademicNavigationPoint | undefined | null): boolean {
         if (!a || !b) {
             return false;
         }
@@ -119,7 +80,7 @@
             && a.pdfTop === b.pdfTop;
     }
 
-    function captureLocation(): NavigationPoint | null {
+    function captureLocation(): AcademicNavigationPoint | null {
         const viewer = pdfjsAdapter.getViewer();
         if (!viewer) {
             return null;
@@ -138,7 +99,7 @@
         };
     }
 
-    function restoreLocation(location: NavigationPoint): void {
+    function restoreLocation(location: AcademicNavigationPoint): void {
         const viewer = pdfjsAdapter.getViewer();
         if (!viewer) {
             return;
@@ -166,33 +127,27 @@
     }
 
     function recordDeparture(): void {
-        if (restoring || pdfjsAdapter.restoringFindMatch || !fingerprint || !history) {
+        if (restoring || pdfjsAdapter.restoringFindMatch || !fingerprint) {
             return;
         }
-        history.pushDeparture(captureLocation());
+        const location = captureLocation();
+        if (location && !locationsEqual(backStack.at(-1), location)) {
+            backStack.push(location);
+            forwardStack = [];
+            saveReaderState();
+        }
     }
 
     function patchExplicitNavigation(app: PdfJsApplication): void {
         const linkService = app.pdfLinkService;
         if (linkService && !patchedLinkServices.has(linkService)) {
-            const goToDestination = linkService.goToDestination.bind(linkService);
-            linkService.goToDestination = function (...args: unknown[]) {
-                recordDeparture();
-                return goToDestination(...args);
-            };
-
-            const goToPage = linkService.goToPage.bind(linkService);
-            linkService.goToPage = function (...args: unknown[]) {
-                recordDeparture();
-                return goToPage(...args);
-            };
-
-            const setHash = linkService.setHash.bind(linkService);
-            linkService.setHash = function (...args: unknown[]) {
-                recordDeparture();
-                return setHash(...args);
-            };
-
+            for (const method of ["goToDestination", "goToPage", "setHash"] as const) {
+                const navigate = linkService[method].bind(linkService);
+                linkService[method] = (...args) => {
+                    recordDeparture();
+                    return navigate(...args);
+                };
+            }
             patchedLinkServices.add(linkService);
         }
 
@@ -204,16 +159,20 @@
         });
     }
 
-    function handleNavigationMessage(data: AcademicExtensionToWebviewMessage): void {
+    function handleNavigationMessage(data: ExtensionToWebviewMessage): void {
         if (data.type === "navigation.configure") {
             defaultAltShortcuts = data.defaultAltShortcuts;
             mouseNavigationEnabled = data.mouseButtonsEnabled;
             mouseButtonMapping = data.mouseButtonMapping;
         } else if (data.type === "navigation.back" || data.type === "navigation.forward") {
             const direction = data.type === "navigation.back" ? "back" : "forward";
-            if (!pressedNavigationKeys[direction]) {
-                history?.go(direction, captureLocation());
-            }
+            navigateHistory(direction);
+        }
+    }
+
+    function navigateHistory(direction: NavigationDirection): void {
+        if (!pressedNavigationKeys[direction]) {
+            restoreHistoryEntry(direction);
         }
     }
 
@@ -222,219 +181,37 @@
         const primaryModifier = event.ctrlKey || event.metaKey;
         if (primaryModifier && !event.altKey && key === "p") {
             if (!event.repeat) {
-                post({
+                vscodeApi.postMessage({
                     type: event.shiftKey ? "workbench.showCommands" : "workbench.quickOpen"
                 });
             }
-            consumeShortcut(event);
+            consumeEvent(event);
             return;
         }
         if (primaryModifier && !event.altKey && !event.shiftKey && key === "o") {
             if (!event.repeat) {
-                post({ type: "workbench.openFile" });
+                vscodeApi.postMessage({ type: "workbench.openFile" });
             }
-            consumeShortcut(event);
+            consumeEvent(event);
             return;
         }
         if (!primaryModifier && !event.altKey && key === "r" && !isEditableKeyboardTarget(event.target)) {
-            consumeShortcut(event);
+            consumeEvent(event);
         }
     }
 
-    function handleMouseNavigation(event: MouseEvent): void {
-        if (!mouseNavigationEnabled) {
+    function handleHistoryMouseButton(event: MouseEvent): void {
+        if (!mouseNavigationEnabled || (event.button !== 3 && event.button !== 4)) {
             return;
         }
-        const direction = mouseNavigationDirection(event);
-        if (!direction) {
-            return;
-        }
-        consumeMouseEvent(event);
-        post({ type: "navigation.request", direction });
-    }
-
-    const syncTexPageContext = JSON.stringify({ webviewSection: "pdfPage" });
-
-    function setSyncTexPageContexts(): void {
-        const viewer = pdfjsAdapter.getViewer();
-        if (!viewer) {
-            return;
-        }
-        for (let index = 0; index < viewer.pagesCount; index++) {
-            viewer.getPageView(index)?.div.setAttribute("data-vscode-context", syncTexPageContext);
+        consumeEvent(event);
+        if (event.type === "mousedown") {
+            const backButton = mouseButtonMapping === "standard" ? 3 : 4;
+            navigateHistory(event.button === backButton ? "back" : "forward");
         }
     }
 
-    function isInteractivePointerTarget(target: EventTarget | null): boolean {
-        return target instanceof Element
-            && target.closest(
-                "a, button, .academic-citation-link, input, textarea, select, option, [contenteditable]:not([contenteditable='false'])",
-            ) !== null;
-    }
-
-    function getSyncTexTextHint(
-        event: MouseEvent,
-        pageView: PdfJsPageView,
-    ): SyncTexTextHint | undefined {
-        const textElement = document.elementsFromPoint(event.clientX, event.clientY)
-            .map(element => element.closest(".textLayer span"))
-            .find((element): element is HTMLElement => (
-                element instanceof HTMLElement && pageView.div.contains(element)
-            ));
-        if (!textElement) {
-            return undefined;
-        }
-
-        const caretDocument = document as Document & {
-            caretPositionFromPoint?: (
-                x: number,
-                y: number,
-            ) => { offsetNode: Node; offset: number } | null;
-            caretRangeFromPoint?: (x: number, y: number) => Range | null;
-        };
-        const caretPosition = caretDocument.caretPositionFromPoint?.(event.clientX, event.clientY);
-        const caretRange = caretPosition
-            ? undefined
-            : caretDocument.caretRangeFromPoint?.(event.clientX, event.clientY);
-        const offsetNode = caretPosition?.offsetNode ?? caretRange?.startContainer;
-        const offset = caretPosition?.offset ?? caretRange?.startOffset;
-        if (!offsetNode || offset === undefined || !textElement.contains(offsetNode)) {
-            return undefined;
-        }
-
-        const context = textElement.textContent ?? "";
-        if (context.length === 0 || context.trim().length === 0 || /[\0\r\n]/.test(context)) {
-            return undefined;
-        }
-        const range = document.createRange();
-        range.selectNodeContents(textElement);
-        try {
-            range.setEnd(offsetNode, offset);
-        } catch {
-            return undefined;
-        }
-        const fullOffset = range.toString().length;
-        if (fullOffset < 0 || fullOffset > context.length) {
-            return undefined;
-        }
-
-        const maximumContextLength = 256;
-        const initialStart = Math.max(0, fullOffset - Math.floor(maximumContextLength / 2));
-        const start = Math.min(initialStart, Math.max(0, context.length - maximumContextLength));
-        return {
-            context: context.slice(start, start + maximumContextLength),
-            offset: fullOffset - start,
-        };
-    }
-
-    /** Resolves the PDF position under a pointer event. */
-    function getSyncTexPointer(event: MouseEvent): SyncTexPointer | undefined {
-        const viewer = pdfjsAdapter.getViewer();
-        if (!viewer || isInteractivePointerTarget(event.target)) {
-            return undefined;
-        }
-
-        for (const element of event.composedPath()) {
-            if (!(element instanceof HTMLElement)) {
-                continue;
-            }
-            const pageNumber = Number(element.dataset.pageNumber);
-            if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > viewer.pagesCount) {
-                continue;
-            }
-            const pageView = viewer.getPageView(pageNumber - 1);
-            if (!pageView || pageView.div !== element) {
-                continue;
-            }
-            pageView.div.setAttribute("data-vscode-context", syncTexPageContext);
-            const bounds = pageView.div.getBoundingClientRect();
-            const viewportX = event.clientX - bounds.left - pageView.div.clientLeft;
-            const viewportY = event.clientY - bounds.top - pageView.div.clientTop;
-            if (viewportX < 0
-                || viewportX > pageView.div.clientWidth
-                || viewportY < 0
-                || viewportY > pageView.div.clientHeight) {
-                continue;
-            }
-
-            const [x, pdfY] = pageView.viewport.convertToPdfPoint(
-                viewportX,
-                viewportY,
-            );
-            const viewBox = pageView.viewport.viewBox;
-            if (viewBox.length < 4 || !viewBox.slice(0, 4).every(Number.isFinite)) {
-                continue;
-            }
-            const userUnit = Number.isFinite(pageView.viewport.userUnit) && pageView.viewport.userUnit > 0
-                ? pageView.viewport.userUnit
-                : 1;
-            const syncTexX = (x - viewBox[0]) * userUnit;
-            const syncTexY = (viewBox[3] - pdfY) * userUnit;
-            if (!Number.isFinite(syncTexX) || !Number.isFinite(syncTexY)) {
-                continue;
-            }
-
-            const textHint = getSyncTexTextHint(event, pageView);
-            return textHint
-                ? { pageNumber: pageView.id, x: syncTexX, y: syncTexY, ...textHint }
-                : { pageNumber: pageView.id, x: syncTexX, y: syncTexY };
-        }
-        return undefined;
-    }
-
-    /** Sends the PDF position for the configured inverse SyncTeX trigger. */
-    function handleSyncTexPointer(event: MouseEvent, trigger: "doubleClick" | "rightClick"): void {
-        if (event.button !== (trigger === "doubleClick" ? 0 : 2)) {
-            return;
-        }
-        const point = getSyncTexPointer(event);
-        if (point) {
-            post({ type: "synctex.inverse", ...point, trigger });
-        }
-    }
-
-    function configureSyncTexMode(mode: "off" | "doubleclick" | "rightclick"): void {
-        syncTexMode = mode;
-        post({ type: "synctex.inverseClear" });
-    }
-
-    function handleSyncTexDoubleClick(event: MouseEvent): void {
-        if (syncTexMode !== "doubleclick") {
-            return;
-        }
-        handleSyncTexPointer(event, "doubleClick");
-    }
-
-    function handleSyncTexContextMenu(event: MouseEvent): void {
-        post({ type: "synctex.inverseClear" });
-        if (syncTexMode !== "rightclick") {
-            return;
-        }
-        handleSyncTexPointer(event, "rightClick");
-    }
-
-    function consumeMouseNavigation(event: MouseEvent): void {
-        if (mouseNavigationEnabled && mouseNavigationDirection(event)) {
-            consumeMouseEvent(event);
-        }
-    }
-
-    function mouseNavigationDirection(event: MouseEvent): NavigationDirection | undefined {
-        if (event.button === 3) {
-            return mouseButtonMapping === "standard" ? "back" : "forward";
-        }
-        if (event.button === 4) {
-            return mouseButtonMapping === "standard" ? "forward" : "back";
-        }
-        return undefined;
-    }
-
-    function consumeMouseEvent(event: MouseEvent): void {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-    }
-
-    function consumeShortcut(event: KeyboardEvent): void {
+    function consumeEvent(event: Event): void {
         event.preventDefault();
         event.stopImmediatePropagation();
     }
@@ -455,10 +232,10 @@
         if (!direction) {
             return;
         }
-        consumeShortcut(event);
+        consumeEvent(event);
         if (!event.repeat && !pressedNavigationKeys[direction]) {
             pressedNavigationKeys[direction] = true;
-            history?.go(direction, captureLocation());
+            restoreHistoryEntry(direction);
         }
     }
 
@@ -478,7 +255,7 @@
             return;
         }
         pressedNavigationKeys[direction] = false;
-        post({
+        vscodeApi.postMessage({
             type: "navigation.keyUp",
             direction
         });
@@ -559,21 +336,15 @@
         }
 
         const previousScale = viewer.currentScale;
-        const nextScale = roundScale(clamp(previousScale * Math.pow(wheelZoomBase, delta), minScale, maxScale));
+        const requestedScale = previousScale * Math.pow(wheelZoomBase, delta);
+        const boundedScale = Math.min(Math.max(requestedScale, minScale), maxScale);
+        const nextScale = Math.round(boundedScale * 10_000) / 10_000;
         if (Math.abs(nextScale - previousScale) < 0.0001) {
             return;
         }
 
         viewer.currentScaleValue = String(nextScale);
         preserveZoomCenter(viewer, point, previousScale, viewer.currentScale);
-    }
-
-    function roundScale(scale: number): number {
-        return Math.round(scale * 10000) / 10000;
-    }
-
-    function clamp(value: number, min: number, max: number): number {
-        return Math.min(Math.max(value, min), max);
     }
 
     function preserveZoomCenter(viewer: PdfJsViewer, point: WheelZoomPoint, previousScale: number, currentScale: number): void {
@@ -589,16 +360,15 @@
         container.scrollTop += dy * scaleCorrectionFactor;
     }
 
-    let history: NavigationHistory | null = null;
     let restoring = false;
     let fingerprint: string | undefined;
 
     function saveReaderState(): void {
-        if (fingerprint && history) {
-            window.academicExtensionMessages.setState({
+        if (fingerprint) {
+            vscodeApi.setState({
                 fingerprint,
-                back: history._backStack.slice(-100),
-                forward: history._forwardStack.slice(-100),
+                back: backStack.slice(-100),
+                forward: forwardStack.slice(-100),
                 find: pdfjsAdapter.captureFindState(window.PDFViewerApplication),
                 sidebar: pdfjsAdapter.getSidebarState()
             });
@@ -643,8 +413,7 @@
         }, 0);
     }
 
-    async function initialize(app: PdfJsApplication): Promise<void> {
-        await app.initializedPromise;
+    function initialize(app: PdfJsApplication): void {
         configureFindBar();
         const sidebar = document.getElementById("viewsManagerContent")!;
         sidebar.addEventListener("click", closeNarrowSidebar, true);
@@ -674,22 +443,21 @@
             app.pdfViewer.container.focus({ preventScroll: true });
         });
         document.getElementById("secondaryToolbarButtonContainer")?.prepend(fitWidth);
-        history = new NavigationHistory(restoreLocation);
         patchExplicitNavigation(app);
-        setSyncTexPageContexts();
+        setSyncTexPageContexts(app.pdfViewer);
 
         app.eventBus.on("pagesinit", () => {
             fingerprint = undefined;
-            setSyncTexPageContexts();
-            history?.reset();
+            setSyncTexPageContexts(app.pdfViewer);
+            resetHistory();
             patchExplicitNavigation(app);
         });
 
         window.addEventListener("academic-pdf-document-loaded", event => {
             const detail = (event as CustomEvent<{ available: boolean; fingerprint: string }>).detail;
-            const state = window.academicExtensionMessages.getState();
+            const state = vscodeApi.getState();
             if (detail.available && state?.fingerprint === detail.fingerprint) {
-                history?.reset(state);
+                resetHistory(state);
                 if (state.sidebar) {
                     pdfjsAdapter.restoreSidebarState(state.sidebar);
                 }
@@ -712,19 +480,7 @@
         window.addEventListener("wheel", handleWheel, { capture: true, passive: false });
     }
 
-    let initializationStarted = false;
-    function startInitialization(): void {
-        const app = pdfjsAdapter.getApplication();
-        if (initializationStarted || !app) {
-            return;
-        }
-        initializationStarted = true;
-        void initialize(app).catch(error => {
-            console.error("Failed to initialize Academic PDF navigation layer.", error);
-        });
-    }
-
-    startInitialization();
-    document.addEventListener("webviewerloaded", startInitialization, { once: true });
-    window.addEventListener("load", startInitialization, { once: true });
+    void pdfjsAdapter.whenInitialized().then(initialize).catch(error => {
+        console.error("Failed to initialize Academic PDF navigation layer.", error);
+    });
 }());
