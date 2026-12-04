@@ -1,6 +1,8 @@
 /// <reference path="./globals.d.ts" />
 import { subscribe, vscodeApi } from "./extensionMessages.js";
 import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
+import { showSectionPicker } from "./sectionPicker.js";
+import { installDarkPaper } from "./darkPaper.js";
 (function () {
     const pdfjsAdapter = window.academicPdfJsAdapter;
     const config = window.academicViewerConfiguration;
@@ -29,12 +31,6 @@ import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
         back: false,
         forward: false
     };
-    const minScale = 0.1;
-    const maxScale = 10;
-    const wheelZoomBase = 1.1;
-    let pendingWheelZoomDelta = 0;
-    let pendingWheelZoomPoint = null;
-    let pendingWheelZoomAnimationFrame = null;
     const patchedLinkServices = new WeakSet();
     let backStack = [];
     let forwardStack = [];
@@ -141,7 +137,29 @@ import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
         });
     }
     function handleNavigationMessage(data) {
-        if (data.type === "navigation.configure") {
+        const app = window.PDFViewerApplication;
+        if (data.type === "reader.action" && app.pdfDocument) {
+            if (data.action === "goToPage") {
+                const field = document.querySelector("#pageNumber");
+                field?.focus();
+                field?.select();
+            }
+            else if (data.action === "goToSection") {
+                showSectionPicker(app);
+            }
+            else if (data.action === "findNext" || data.action === "findPrevious") {
+                if (!document.querySelector("dialog[open]")) {
+                    pdfjsAdapter.repeatFind(app, data.action === "findPrevious");
+                }
+            }
+            else {
+                document.getElementById(data.action + "Button")?.click();
+            }
+        }
+        else if (data.type === "reader.setZoom" && app.pdfDocument) {
+            app.pdfViewer.currentScaleValue = String(data.zoom);
+        }
+        else if (data.type === "navigation.configure") {
             defaultAltShortcuts = data.defaultAltShortcuts;
             mouseNavigationEnabled = data.mouseButtonsEnabled;
             mouseButtonMapping = data.mouseButtonMapping;
@@ -222,9 +240,12 @@ import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
             releaseNavigationKey("forward");
         }
         else if (event.key === "Alt") {
-            releaseNavigationKey("back");
-            releaseNavigationKey("forward");
+            releaseNavigationKeys();
         }
+    }
+    function releaseNavigationKeys() {
+        releaseNavigationKey("back");
+        releaseNavigationKey("forward");
     }
     function releaseNavigationKey(direction) {
         if (!pressedNavigationKeys[direction]) {
@@ -241,90 +262,65 @@ import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
             && event.target.closest(".academic-citation-popup.is-open")) {
             return;
         }
-        const app = pdfjsAdapter.getApplication();
-        const viewer = app && app.pdfViewer;
-        if (!viewer || viewer.isInPresentationMode) {
-            return;
-        }
-        const isZoomWheel = event.ctrlKey && app.supportsMouseWheelZoomCtrlKey
-            || event.metaKey && app.supportsMouseWheelZoomMetaKey;
-        if (!isZoomWheel) {
+        const viewer = pdfjsAdapter.getViewer();
+        if (!viewer || viewer.isInPresentationMode || !(event.ctrlKey || event.metaKey)) {
             return;
         }
         event.preventDefault();
         event.stopImmediatePropagation();
-        window.dispatchEvent(new CustomEvent("academic-pdf-wheel-zoom"));
-        if (document.visibilityState === "hidden") {
+        if (document.hidden || !event.deltaY) {
             return;
         }
-        pendingWheelZoomDelta += getWheelZoomDelta(event);
-        pendingWheelZoomPoint = {
-            clientX: event.clientX,
-            clientY: event.clientY
-        };
-        if (pendingWheelZoomAnimationFrame === null) {
-            pendingWheelZoomAnimationFrame = requestAnimationFrame(applyPendingWheelZoom);
-        }
-    }
-    function getWheelZoomDelta(event) {
-        const delta = normalizeWheelEventDirection(event);
-        if (event.deltaMode === WheelEvent.DOM_DELTA_LINE || event.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
-            return Math.abs(delta) >= 1
-                ? Math.sign(delta)
-                : delta;
-        }
-        const pixelsPerLineScale = 30;
-        return delta / pixelsPerLineScale;
-    }
-    function normalizeWheelEventDirection(event) {
-        let delta = Math.hypot(event.deltaX, event.deltaY);
-        const angle = Math.atan2(event.deltaY, event.deltaX);
-        if (-0.25 * Math.PI < angle && angle < 0.75 * Math.PI) {
-            delta = -delta;
-        }
-        return delta;
-    }
-    function applyPendingWheelZoom() {
-        pendingWheelZoomAnimationFrame = null;
-        const delta = pendingWheelZoomDelta;
-        const point = pendingWheelZoomPoint;
-        pendingWheelZoomDelta = 0;
-        pendingWheelZoomPoint = null;
-        if (!point || Math.abs(delta) < 0.001) {
-            return;
-        }
-        const viewer = pdfjsAdapter.getViewer();
-        if (!viewer || viewer.isInPresentationMode || document.visibilityState === "hidden") {
-            return;
-        }
+        const { clientX, clientY } = event;
+        const { container } = viewer;
+        const page = document.elementFromPoint(clientX, clientY)?.closest(".page");
+        const before = page && container.contains(page) ? page.getBoundingClientRect() : null;
+        const anchor = page && before && page.clientWidth && page.clientHeight ? {
+            x: (clientX - before.left - page.clientLeft) / page.clientWidth,
+            y: (clientY - before.top - page.clientTop) / page.clientHeight
+        } : null;
         const previousScale = viewer.currentScale;
-        const requestedScale = previousScale * Math.pow(wheelZoomBase, delta);
-        const boundedScale = Math.min(Math.max(requestedScale, minScale), maxScale);
-        const nextScale = Math.round(boundedScale * 10_000) / 10_000;
-        if (Math.abs(nextScale - previousScale) < 0.0001) {
+        window.dispatchEvent(new CustomEvent("academic-pdf-wheel-zoom"));
+        // Match the VS Code PDF preview's wheel curve and redraw delay.
+        const delta = Math.max(-25, Math.min(25, event.deltaY));
+        viewer.updateScale({
+            scaleFactor: Math.exp(-delta / 100),
+            origin: [clientX, clientY],
+            drawingDelay: 400
+        });
+        if (!page || !anchor || viewer.currentScale === previousScale || !page.isConnected) {
             return;
         }
-        viewer.currentScaleValue = String(nextScale);
-        preserveZoomCenter(viewer, point, previousScale, viewer.currentScale);
-    }
-    function preserveZoomCenter(viewer, point, previousScale, currentScale) {
-        const container = viewer.container;
-        if (!container || !previousScale) {
+        const after = page.getBoundingClientRect();
+        const dx = after.left + page.clientLeft + page.clientWidth * anchor.x - clientX;
+        const dy = after.top + page.clientTop + page.clientHeight * anchor.y - clientY;
+        const oldTop = container.scrollTop;
+        // The native horizontal scroll range keeps fitting pages centered and wider pages pannable to either edge.
+        container.scrollBy({ left: dx, top: dy, behavior: "instant" });
+        const layout = page.parentElement;
+        if (!layout?.matches("#viewer:not(.scrollHorizontal, .scrollWrapped)")) {
             return;
         }
-        const scaleCorrectionFactor = currentScale / previousScale - 1;
-        const rect = container.getBoundingClientRect();
-        const dx = point.clientX - rect.left;
-        const dy = point.clientY - rect.top;
-        container.scrollLeft += dx * scaleCorrectionFactor;
-        container.scrollTop += dy * scaleCorrectionFactor;
+        const verticalRemainder = dy - (container.scrollTop - oldTop);
+        if (verticalRemainder < -0.5) {
+            layout.style.paddingTop = -verticalRemainder + "px";
+        }
+        else if (verticalRemainder > 0.5) {
+            const lastPage = layout.lastElementChild;
+            const endOfFlow = lastPage.getBoundingClientRect().bottom + parseFloat(getComputedStyle(lastPage).marginBottom);
+            const bottom = container.getBoundingClientRect().top + container.clientTop + container.clientHeight;
+            layout.style.paddingBottom = Math.max(0, bottom - endOfFlow + verticalRemainder) + "px";
+            container.scrollTop += verticalRemainder;
+        }
     }
     let restoring = false;
     let fingerprint;
+    let darkPaper = vscodeApi.getState()?.darkPaper === true;
     function saveReaderState() {
         if (fingerprint) {
             vscodeApi.setState({
                 fingerprint,
+                darkPaper,
                 back: backStack.slice(-100),
                 forward: forwardStack.slice(-100),
                 find: pdfjsAdapter.captureFindState(window.PDFViewerApplication),
@@ -397,6 +393,12 @@ import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
             app.pdfViewer.container.focus({ preventScroll: true });
         });
         document.getElementById("secondaryToolbarButtonContainer")?.prepend(fitWidth);
+        if (!config.diffRole) {
+            installDarkPaper(app, darkPaper, value => {
+                darkPaper = value;
+                saveReaderState();
+            });
+        }
         patchExplicitNavigation(app);
         setSyncTexPageContexts(app.pdfViewer);
         app.eventBus.on("pagesinit", () => {
@@ -405,8 +407,25 @@ import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
             resetHistory();
             patchExplicitNavigation(app);
         });
+        let scaleLoadId;
+        const reportScale = () => {
+            if (scaleLoadId !== undefined && app.pdfViewer.currentScale > 0) {
+                vscodeApi.postMessage({ type: "reader.scale", loadId: scaleLoadId, scale: app.pdfViewer.currentScale });
+            }
+        };
+        const layout = document.getElementById("viewer");
+        const resetWheelPadding = () => {
+            layout.style.paddingTop = "";
+            layout.style.paddingBottom = "";
+        };
+        for (const event of ["scalechanging", "pagesdestroy", "resize", "scrollmodechanged", "spreadmodechanged"]) {
+            app.eventBus.on(event, resetWheelPadding);
+        }
+        app.eventBus.on("scalechanging", reportScale);
         window.addEventListener("academic-pdf-document-loaded", event => {
             const detail = event.detail;
+            scaleLoadId = detail.available ? detail.loadId : undefined;
+            reportScale();
             const state = vscodeApi.getState();
             if (detail.available && state?.fingerprint === detail.fingerprint) {
                 resetHistory(state);
@@ -419,7 +438,7 @@ import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
             }
             fingerprint = detail.available ? detail.fingerprint : undefined;
         });
-        app.eventBus.on("pagesdestroy", () => { fingerprint = undefined; });
+        app.eventBus.on("pagesdestroy", () => { fingerprint = undefined; scaleLoadId = undefined; });
         app.eventBus.on("sidebarviewchanged", saveReaderState);
         app.eventBus.on("find", saveReaderState);
         app.eventBus.on("updatefindcontrolstate", saveReaderState);
@@ -428,6 +447,12 @@ import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
         subscribe(handleNavigationMessage);
         window.addEventListener("keydown", handleKeyDown, true);
         window.addEventListener("keyup", handleKeyUp, true);
+        window.addEventListener("blur", releaseNavigationKeys);
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) {
+                releaseNavigationKeys();
+            }
+        });
         window.addEventListener("wheel", handleWheel, { capture: true, passive: false });
     }
     void pdfjsAdapter.whenInitialized().then(initialize).catch(error => {

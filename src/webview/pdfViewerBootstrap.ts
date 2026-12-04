@@ -8,6 +8,8 @@ import { clearSyncTexTarget, SyncTexForwardController } from "./synctex.js";
         pageNumber: number;
         scale: number;
         scaleValue: string;
+        scrollMode: number;
+        spreadMode: number;
         scrollLeft: number;
         scrollTop: number;
         sidebar: AcademicSidebarState | null;
@@ -34,8 +36,11 @@ import { clearSyncTexTarget, SyncTexForwardController } from "./synctex.js";
             options.set(name, config[name]);
         }
         options.set("cursorToolOnLoad", 0);
-        options.set("scrollModeOnLoad", 0);
-        options.set("spreadModeOnLoad", 0);
+        if (config.diffRole) {
+            // The diff synchronizes vertically. Ordinary readers use PDF.js's per-file layout history.
+            options.set("scrollModeOnLoad", 0);
+            options.set("spreadModeOnLoad", 0);
+        }
         options.set("sidebarViewOnLoad", 0);
         return true;
     }
@@ -50,6 +55,8 @@ import { clearSyncTexTarget, SyncTexForwardController } from "./synctex.js";
             pageNumber: viewer.currentPageNumber,
             scale: viewer.currentScale,
             scaleValue: viewer.currentScaleValue,
+            scrollMode: viewer.scrollMode,
+            spreadMode: viewer.spreadMode,
             scrollLeft: container.scrollLeft,
             scrollTop: container.scrollTop,
             sidebar: window.academicPdfJsAdapter.getSidebarState()
@@ -67,6 +74,10 @@ import { clearSyncTexTarget, SyncTexForwardController } from "./synctex.js";
             return;
         }
 
+        if (!config.diffRole) {
+            viewer.scrollMode = state.scrollMode;
+            viewer.spreadMode = state.spreadMode;
+        }
         if (state.sidebar) {
             window.academicPdfJsAdapter.restoreSidebarState(state.sidebar);
         }

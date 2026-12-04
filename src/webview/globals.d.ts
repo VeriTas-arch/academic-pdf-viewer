@@ -64,10 +64,15 @@ interface PdfJsRenderTask {
 
 interface PdfJsPage {
     readonly pageNumber: number;
+    readonly commonObjs: {
+        has(id: string): boolean;
+        get(id: string): { systemFontInfo?: { css: string; loadedName: string; style: { style: string; weight: string } } };
+    };
     cleanup(): boolean;
     streamTextContent(options?: { includeMarkedContent?: boolean; disableNormalization?: boolean }): ReadableStream<PdfJsTextContent>;
     getAnnotations(options: { intent: "display" }): Promise<PdfJsAnnotation[]>;
     getTextContent(): Promise<PdfJsTextContent>;
+    getOperatorList(options: { annotationMode: number }): Promise<{ fnArray: number[]; argsArray: (unknown[] | null)[] }>;
     getViewport(options: { scale: number; offsetX?: number; offsetY?: number }): PdfJsViewport;
     render(options: {
         canvasContext: CanvasRenderingContext2D;
@@ -78,11 +83,18 @@ interface PdfJsPage {
 }
 
 interface PdfJsDocument {
+    getOutline(): Promise<PdfOutlineItem[] | null>;
     numPages: number;
     cachedPageNumber?(destinationReference: object): number | null;
     getDestination(name: string): Promise<unknown[] | null>;
     getPage(pageNumber: number): Promise<PdfJsPage>;
     getPageIndex(destinationReference: object): Promise<number>;
+}
+
+interface PdfOutlineItem {
+    title: string;
+    dest?: PdfJsDestination | null;
+    items: PdfOutlineItem[];
 }
 
 interface PdfJsPageView {
@@ -103,12 +115,15 @@ interface PdfJsViewer {
     currentScale: number;
     currentScaleValue: string;
     isInPresentationMode: boolean;
+    scrollMode: number;
+    spreadMode: number;
     pagesCount: number;
     pagesPromise: Promise<void>;
     forceRendering(): boolean;
     getPageView(index: number): PdfJsPageView | undefined;
     getCachedPageViews(): ReadonlySet<PdfJsPageView>;
     update(): void;
+    updateScale(options: { scaleFactor: number; origin: [number, number]; drawingDelay: number }): void;
     scrollPageIntoView(options: {
         pageNumber: number;
         destArray: unknown[];
@@ -131,8 +146,6 @@ interface PdfJsApplication {
     pdfLinkService: PdfJsLinkService;
     pdfLoadingTask: PdfJsLoadingTask | null;
     pdfViewer: PdfJsViewer;
-    supportsMouseWheelZoomCtrlKey: boolean;
-    supportsMouseWheelZoomMetaKey: boolean;
     close(): Promise<void>;
     downloadOrSave(): Promise<void>;
     load(pdfDocument: PdfJsDocument): unknown;
@@ -175,6 +188,7 @@ interface AcademicFindState {
 
 interface AcademicReaderState {
     fingerprint: string;
+    darkPaper?: boolean;
     back: AcademicNavigationPoint[];
     forward: AcademicNavigationPoint[];
     find: AcademicFindState;
@@ -197,6 +211,7 @@ interface AcademicPdfJsAdapter {
     setDocumentFingerprint(document: PdfJsDocument, fingerprint: string): boolean;
     coordinateHistoryWrites(application: PdfJsApplication): void;
     captureFindState(application: PdfJsApplication): AcademicFindState;
+    repeatFind(application: PdfJsApplication, previous: boolean): void;
     readonly restoringFindMatch: boolean;
     restoreFindState(application: PdfJsApplication, state: AcademicFindState): void;
     getSidebarState(): AcademicSidebarState | null;
@@ -227,13 +242,16 @@ interface Window {
 
 declare const pdfjsLib: {
     AnnotationEditorType: { DISABLE: number };
-    AnnotationMode: { ENABLE: number; ENABLE_FORMS: number };
+    AnnotationMode: { DISABLE: number; ENABLE: number; ENABLE_FORMS: number };
+    OPS: Readonly<Record<string, number>>;
     normalizeUnicode(text: string): string;
     PDFDataRangeTransport: new (
         length: number, initialData: Uint8Array, progressiveDone: boolean, filename: string
     ) => PdfRangeTransport;
     getDocument(options: Record<string, unknown>): PdfJsLoadingTask;
     Util: {
+        axialAlignedBoundingBox(box: number[], transform: number[], output: number[]): void;
+        intersect(first: number[], second: number[]): [number, number, number, number] | null;
         transform(first: number[], second: number[]): number[];
     };
 };

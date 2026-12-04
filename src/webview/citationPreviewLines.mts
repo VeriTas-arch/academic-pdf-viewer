@@ -11,6 +11,8 @@ export interface PositionedTextRow {
 export type MeasuredTextRow = PositionedTextRow & { width: number; height: number };
 
 const entryLabel = /^(?:\[(\d{1,4})\]|(\d{1,4})([.)])(?=\s|$))/u;
+const captionPrefix = /^(?:fig(?:ure)?\.?|tab(?:le)?\.?|图|圖|表)\s*(?=[A-Z]?\d|$)/iu;
+const captionLabel = /^(fig(?:ure)?\.?|tab(?:le)?\.?|图|圖|表)\s*([A-Z]?\d+(?:[.-]\d+)*[a-z]?)(?=[\s.:：|–—]|$)/iu;
 
 export function extractPreviewText(rows: readonly MeasuredTextRow[], y: number | null,
     options: CollectNearbyLinesOptions, destinationName?: string): string {
@@ -30,6 +32,13 @@ export function preparePageExcerpts(rows: readonly MeasuredTextRow[]) {
         }
     }
     return (y: number | null, options: CollectNearbyLinesOptions, destinationName?: string): string => {
+        const namedCaption = /^(fig(?:ure)?|tab(?:le)?)[.:_-](.*)/i.exec(destinationName ?? "");
+        if (y !== null && (namedCaption || !destinationName)) {
+            const text = captionAt(body, y, options, namedCaption);
+            if (text) {
+                return text;
+            }
+        }
         const namedCitation = /^(?:cite|bib)[.:_-]/i.test(destinationName ?? "");
         // Named figures, equations and sections can legitimately start with a number.
         const namedContext = /^(?:fig(?:ure)?|tab(?:le)?|eq(?:uation)?|(?:sub)*section|chapter|appendix|page)(?:[.:*_-]|$)/i.test(destinationName ?? "");
@@ -41,6 +50,44 @@ export function preparePageExcerpts(rows: readonly MeasuredTextRow[]) {
         }
         return collectNearbyLinesFromRows(body, y, options).slice(0, 4).join(" ");
     };
+}
+
+function captionAt(rows: readonly MeasuredTextRow[], y: number, options: CollectNearbyLinesOptions,
+    named: RegExpExecArray | null): string {
+    const candidates = rows.filter(row => captionPrefix.test(row.text.trim())
+        && (named || Math.abs(row.y - y) <= row.height * 2));
+    const distance = (row: MeasuredTextRow) => Math.abs(row.y - y) + Math.abs(row.x - (options.targetX ?? row.x)) * 0.25;
+    for (const start of candidates.sort((a, b) => distance(a) - distance(b))) {
+        const nearby = rows.filter(row => row.y >= start.y - 4 && row.y <= start.y + options.textRadiusPx);
+        const [left, right] = columnBounds(nearby, start.x);
+        if (!named && typeof options.targetX === "number" && (options.targetX < left || options.targetX > right)) {
+            continue;
+        }
+        const lines = groupLines(rows.filter(row => row.y >= start.y - 4 && row.x >= left && row.x + row.width <= right));
+        const first = lines[0];
+        const label = first && captionLabel.exec(first.text);
+        if (!label) {
+            continue;
+        }
+        if (named) {
+            const sameKind = /^fig/i.test(named[1]) === /^(?:fig|图|圖)/iu.test(label[1]);
+            const numberedTarget = /^[A-Z]?\d+(?:[.-]\d+)*[a-z]?$/i.test(named[2]);
+            if (!sameKind || (numberedTarget && named[2].toLowerCase() !== label[2].toLowerCase())) {
+                continue;
+            }
+        }
+        const content = [first.text];
+        for (let i = 1; i < lines.length; i++) {
+            const line = lines[i];
+            if (line.y - lines[i - 1].y > first.height * 1.65 || line.height > first.height * 1.3
+                || captionLabel.test(line.text)) {
+                break;
+            }
+            content.push(line.text);
+        }
+        return joinExcerptLines(content);
+    }
+    return "";
 }
 
 function numberedEntry(rows: readonly MeasuredTextRow[], y: number, x: number, radius: number, namedCitation: boolean): string {
@@ -82,7 +129,11 @@ function numberedEntry(rows: readonly MeasuredTextRow[], y: number, x: number, r
             return "";
         }
     }
-    return result.join("\n")
+    return joinExcerptLines(result);
+}
+
+function joinExcerptLines(lines: string[]): string {
+    return lines.join("\n")
         .replace(/\u00ad\n/gu, "")
         .replace(/(\p{L}[-\u2010])\n(?=\p{L})/gu, "$1")
         .replace(/\n/gu, " ");

@@ -29,7 +29,7 @@
             entireWord: HTMLInputElement;
             matchDiacritics: HTMLInputElement;
             open(): void;
-            dispatchEvent(type: string): void;
+            dispatchEvent(type: string, findPrevious?: boolean): void;
             updateResultsCount(count: { current: number; total: number }): void;
         };
         findController: {
@@ -82,7 +82,7 @@
     const patchedPageViewers = new WeakSet<PdfJsViewer>();
     let initialized: Promise<PdfJsApplication> | undefined;
     const findOptions = ["highlightAll", "caseSensitive", "entireWord", "matchDiacritics"] as const;
-    let pendingFind: { state: AcademicFindState; abort: AbortController } | undefined;
+    let pendingFind: { state: AcademicFindState; abort: AbortController; repeat(previous: boolean): void } | undefined;
     let restoringFindMatch = false;
 
     const adapter: AcademicPdfJsAdapter = {
@@ -217,6 +217,17 @@
             };
         },
 
+        repeatFind(application, previous) {
+            const { findBar: bar } = application as PrivatePdfJsApplication;
+            if (!bar.findField.value) {
+                bar.open();
+            } else if (pendingFind?.state.query === bar.findField.value) {
+                pendingFind.repeat(previous);
+            } else {
+                bar.dispatchEvent("again", previous);
+            }
+        },
+
         restoreFindState(application, state) {
             pendingFind?.abort.abort();
             const { findBar: bar, findController: controller, eventBus } = application as PrivatePdfJsApplication;
@@ -232,11 +243,17 @@
             }
             const abort = new AbortController();
             const options = { signal: abort.signal };
-            pendingFind = { state, abort };
-            abort.signal.addEventListener("abort", () => { pendingFind = undefined; }, { once: true });
+            const restored = Promise.withResolvers<boolean>();
+            abort.signal.addEventListener("abort", () => {
+                pendingFind = undefined;
+                restored.resolve(false);
+            }, { once: true });
             eventBus.on("pagesdestroy", () => abort.abort(), options);
             let started = false;
             const search = () => {
+                if (started) {
+                    return;
+                }
                 started = true;
                 const viewer = application.pdfViewer;
                 let seeded = false;
@@ -274,6 +291,7 @@
                                 }
                                 container.scrollTo(scrollLeft, scrollTop);
                                 viewer.update();
+                                restored.resolve(true);
                             }
                         } finally {
                             restoringFindMatch = false;
@@ -284,6 +302,20 @@
                 bar.dispatchEvent("again");
                 eventBus.on("find", () => abort.abort(), options);
                 eventBus.on("findbarclose", () => abort.abort(), options);
+            };
+            // A hidden bar defers indexing. Restore its match before applying keyboard steps in order.
+            let steps = restored.promise;
+            pendingFind = {
+                state, abort,
+                repeat(previous) {
+                    steps = steps.then(ready => {
+                        if (ready) {
+                            bar.dispatchEvent("again", previous);
+                        }
+                        return ready;
+                    });
+                    search();
+                },
             };
             if (state.opened) {
                 search();

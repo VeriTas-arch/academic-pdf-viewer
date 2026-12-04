@@ -12817,12 +12817,25 @@ class FontLoader {
     }
     return this.#styleSheet = this.styleElement.sheet;
   }
-  clear() {
-    for (const nativeFontFace of this.#nativeFontFaces) {
-      this._document.fonts.delete(nativeFontFace);
+  clear(keepSelectionFonts = false) {
+    const needed = new Set();
+    if (keepSelectionFonts) {
+      for (const layer of this._document?.querySelectorAll("[data-pdf-selection-fonts]") ?? []) {
+        for (const family of layer.dataset.pdfSelectionFonts.split(" ")) {
+          needed.add(family);
+        }
+      }
     }
-    this.#nativeFontFaces.clear();
-    this.#systemFonts.clear();
+    for (const family of this.#systemFonts) {
+      if (!needed.has(family)) {
+        this.#systemFonts.delete(family);
+      }
+    }
+    for (const face of this.#nativeFontFaces) {
+      if (!needed.delete(face.family)) {
+        this.removeNativeFontFace(face);
+      }
+    }
     if (this.#styleSheet) {
       const {
         adoptedStyleSheets
@@ -15981,6 +15994,9 @@ class TextLayer {
   }
   #appendText(geom) {
     const textDiv = document.createElement("span");
+    if (geom.glyphEdges) {
+      textDiv.pdfGlyphEdges = geom.glyphEdges;
+    }
     const textDivProperties = {
       angle: 0,
       canvasWidth: 0,
@@ -17747,7 +17763,7 @@ class WorkerTransport {
     }
     this.commonObjs.clear();
     if (!keepLoadedFonts) {
-      this.fontLoader.clear();
+      this.fontLoader.clear(true);
     }
     this.rendererWorker?.cleanup(keepLoadedFonts);
     this.#methodPromises.clear();

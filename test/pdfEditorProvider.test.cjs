@@ -8,14 +8,26 @@ async function fixture(t, reader, { rangeFile, size = rangeFile?.size ?? 1, diff
     const clipboardWrites = [];
     const settings = {};
     const documentSettings = new Map();
+    const watches = [];
     const vscode = {
         EventEmitter, CancellationError, CancellationTokenSource,
         env: { clipboard: { writeText: async text => { clipboardWrites.push(text); } } },
-        workspace: { getConfiguration: (_section, uri) => ({
+        RelativePattern: class {},
+        workspace: { createFileSystemWatcher() {
+            const change = new EventEmitter(), create = new EventEmitter();
+            const watch = { change, create, onDidChange: change.event, onDidCreate: create.event,
+                dispose() { change.dispose(); create.dispose(); } };
+            watches.push(watch);
+            return watch;
+        }, getConfiguration: (_section, uri) => ({
             get: (key, fallback) => documentSettings.get(uri?.fsPath)?.[key] ?? settings[key] ?? fallback,
         }) },
         commands: { executeCommand: async () => undefined },
-        window: { showErrorMessage: message => errors.push(message) },
+        StatusBarAlignment: { Right: 2 },
+        window: {
+            createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
+            showErrorMessage: message => errors.push(message),
+        },
         Uri: { joinPath: () => ({}) },
     };
     const context = { subscriptions: [], extensionUri: {} };
@@ -47,6 +59,7 @@ async function fixture(t, reader, { rangeFile, size = rangeFile?.size ?? 1, diff
         if (!rangeFile && !uncached) document.data = new Uint8Array([1]);
         const panel = {
             active: true, visible: true,
+            viewColumn: 2, reveal: t.mock.fn(),
             onDidDispose: disposed.event,
             onDidChangeViewState: viewState.event,
             webview: {
@@ -89,8 +102,70 @@ async function fixture(t, reader, { rangeFile, size = rangeFile?.size ?? 1, diff
             return section === name || name.startsWith(section + '.') || section.startsWith(name + '.');
         }),
     });
-    return { provider, first: await open('paper.pdf'), open, errors, clipboardWrites, settings, documentSettings, changed };
+    return { provider, first: await open('paper.pdf'), open, errors, clipboardWrites, settings, documentSettings, changed, watches, createView, token };
 }
+test('only a foreground reader takes keyboard focus in its own group before the first document load', async t => {
+    const f = await fixture(t);
+    const reveal = f.first.panel.reveal.mock;
+    assert.deepEqual(reveal.calls.map(call => call.arguments), [[2, false]]);
+    await f.first.ready();
+    assert.equal(reveal.callCount(), 1);
+    f.first.hide();
+    f.first.show();
+    f.first.received.fire({ type: 'webview.requestDocument' });
+    assert.equal(reveal.callCount(), 2);
+    f.first.received.fire({ type: 'webview.ready' });
+    assert.equal(reveal.callCount(), 2);
+    const background = await f.createView('background.pdf');
+    background.panel.active = false;
+    f.provider.resolveCustomEditor(background.document, background.panel, f.token);
+    await background.ready();
+    assert.equal(background.panel.reveal.mock.callCount(), 0);
+    const diff = await fixture(t, undefined, { diff: true });
+    for (const side of [diff.first, diff.modified]) assert.equal(side.panel.reveal.mock.callCount(), 0);
+});
+test('file changes reload ordinary splits together and leave shared diff revisions pinned', async t => {
+    let reads = 0;
+    const f = await fixture(t, async () => new Uint8Array([++reads + 1]));
+    const doc = f.first.document;
+    const split = await f.createView('split');
+    f.provider.resolveCustomEditor(doc, split.panel, f.token);
+    await split.ready();
+    const original = await f.createView('diff-original'), modified = await f.createView('diff-modified');
+    await f.provider.resolveCustomEditorSideBySideDiff({ original: doc, modified: modified.document },
+        { original: original.panel, modified: modified.panel }, f.token);
+    await Promise.all([original.ready(), modified.ready()]);
+    assert.equal(f.watches.length, 0);
+    f.settings['experimental.autoReload'] = true;
+    f.changed('experimental.autoReload');
+    assert.equal(f.watches.length, 1);
+    const [watch] = f.watches;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    watch.change.fire(modified.document.uri);
+    t.mock.timers.tick(1000);
+    await tick();
+    assert.equal(reads, 0);
+    watch.change.fire(doc.uri);
+    watch.create.fire(doc.uri);
+    t.mock.timers.tick(1000);
+    await tick();
+    assert.equal(reads, 1);
+    for (const view of [f.first, split]) {
+        assert.equal(view.messages.at(-1).preserveView, true);
+        assert.deepEqual([...new Uint8Array(view.messages.at(-1).data)], [2]);
+    }
+    assert.deepEqual(original.messages, []);
+    assert.deepEqual(modified.messages, []);
+    await f.provider.setDiffHighlights(true);
+    assert.deepEqual([...new Uint8Array(modified.messages.at(-1).originalData)], [1]);
+    watch.change.fire(doc.uri);
+    f.settings['experimental.autoReload'] = false;
+    f.changed('experimental.autoReload');
+    t.mock.timers.tick(1000);
+    await tick();
+    assert.equal(reads, 1);
+    assert.equal(watch.change.listeners.size, 0);
+});
 function pendingReads() {
     const requests = [];
     const reader = (uri, token) => new Promise((resolve, reject) => {

@@ -21,11 +21,6 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
         link: PreviewLink;
     }
 
-    interface PopupPlacement {
-        left: number;
-        top: number;
-    }
-
     const OPEN_DELAY_MS = 200;
     const MAX_PREVIEW_PIXELS = 25600000;
     const MAX_PREVIEW_DIMENSION = 16384;
@@ -70,11 +65,15 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
         readonly _openTimer = new PreviewTimer();
         readonly _imageCache = new CitationPreviewImageCache();
         _loadingOverlays = new Set<PdfJsPageView>();
-        _pageOverlays = new Map<HTMLElement, { layer: HTMLElement; links: Map<HTMLElement, PreviewLink> }>();
+        _pageOverlays = new Map<HTMLElement, { layer: HTMLElement; viewport: PdfJsViewport; links: Map<HTMLElement, PreviewLink> }>();
         _previewRequestId: number = 0;
         _popup: HTMLDivElement;
-        readonly _pageLabel = popupPart("meta");
+        readonly _header = popupPart("meta");
+        readonly _pageLabel = document.createElement("span");
+        readonly _copyButton = document.createElement("button");
+        readonly _copyFeedbackTimer = new PreviewTimer();
         readonly _excerpt = popupPart("text");
+        readonly _caption = popupPart("caption");
         readonly _scaleRenderTimer = new PreviewTimer();
         readonly _closeTimer = new PreviewTimer();
         _suppressHoverUntil: number = 0;
@@ -91,20 +90,36 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
         constructor(app: PdfJsApplication) {
             const config = window.academicViewerConfiguration;
             this._app = app;
+            this._copyButton.type = "button";
+            this._copyButton.className = "academic-citation-popup__copy";
+            this._copyButton.hidden = true;
+            this._setCopyFeedback("Copy excerpt");
+            this._copyButton.addEventListener("click", () => { void this._copyExcerpt(); });
+            this._header.append(this._pageLabel);
+            this._caption.append(this._excerpt, this._copyButton);
             this._popup = this._createPopup();
             this._enabled = config.linkPreviewEnabled !== false;
             this._resolutionScale = normalizeLinkPreviewResolutionScale(config.linkPreviewResolutionScale);
         }
 
         initialize(): void {
-            const refresh = () => this._schedulePreviewRefresh();
+            const refresh = () => {
+                if (this._hoveredPreview && this._popup.classList.contains("is-open")) {
+                    this._positionPopup(this._hoveredPreview.anchor);
+                }
+                this._schedulePreviewRefresh();
+            };
+            const resetHover = () => {
+                this._pointerPosition = null;
+                this._releaseControl();
+            };
             const observer = new ResizeObserver(refresh);
             observer.observe(this._popup);
             window.addEventListener("resize", refresh);
             document.addEventListener("visibilitychange", () => {
                 if (document.hidden) {
                     this._imageCache.cancelScheduledEncoding();
-                    this._releaseControl();
+                    resetHover();
                     this._imageCache.releaseDecoded();
                 }
             });
@@ -179,10 +194,17 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
                 }
             });
             window.addEventListener("keydown", event => {
+                if (event.key === "Escape" && this._popup.classList.contains("is-open")) {
+                    this._releaseControl();
+                    return;
+                }
                 if (event.key !== "Control" || event.repeat) {
                     return;
                 }
                 this._controlPressed = true;
+                if (this._popup.matches(":hover") || this._hasExcerptSelection()) {
+                    return;
+                }
                 this._syncPreviewTarget();
                 this._openHoveredPreview(true);
             }, true);
@@ -201,14 +223,20 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
             });
             window.addEventListener("keyup", event => {
                 if (event.key === "Control") {
-                    this._releaseControl();
+                    this._releaseControl(true);
                 }
             }, true);
-            window.addEventListener("blur", () => this._releaseControl());
+            window.addEventListener("blur", resetHover);
             window.addEventListener("pointermove", event => {
                 this._pointerPosition = { x: event.clientX, y: event.clientY };
-                this._controlPressed ||= event.ctrlKey;
-                if (!this._controlPressed) {
+                if (!event.ctrlKey) {
+                    if (this._controlPressed) {
+                        this._releaseControl(true);
+                    }
+                    return;
+                }
+                this._controlPressed = true;
+                if (event.buttons && this._hasExcerptSelection()) {
                     return;
                 }
                 if (this._pendingPointerMoveFrame !== null) {
@@ -216,17 +244,14 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
                 }
                 this._pendingPointerMoveFrame = requestAnimationFrame(() => {
                     this._pendingPointerMoveFrame = null;
-                    if (this._syncHoveredPreviewAtPointer() && this._controlPressed) {
+                    if (this._controlPressed && this._syncHoveredPreviewAtPointer()) {
                         this._openHoveredPreview();
                     }
                 });
             }, { capture: true, passive: true });
             window.addEventListener("pointerout", event => {
                 if (event.relatedTarget === null) {
-                    this._pointerPosition = null;
-                    this._closeTimer.cancel();
-                    this._setHoveredPreview(null);
-                    this._cancelPendingPointerMoveFrame();
+                    resetHover();
                 }
             }, true);
         }
@@ -258,13 +283,21 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
             }
         }
 
-        _releaseControl(): void {
+        _releaseControl(allowExcerptInteraction = false): void {
             this._controlPressed = false;
+            if (allowExcerptInteraction && (this._popup.matches(":hover") || this._hasExcerptSelection())) {
+                return;
+            }
             if (this._hoveredPreview) {
                 this._setHoveredPreview(null);
             } else {
                 this._hidePopup();
             }
+        }
+
+        _hasExcerptSelection(): boolean {
+            const selection = document.getSelection();
+            return !!selection && !selection.isCollapsed && this._excerpt.contains(selection.anchorNode);
         }
 
         _configure(enabled: boolean, resolutionScale: number): void {
@@ -315,7 +348,10 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
             if (!pageView?.div || !pageView.viewport) {
                 return;
             }
-            this._clearPageOverlays(pageView.div);
+            const overlay = this._pageOverlays.get(pageView.div);
+            if (overlay?.viewport === pageView.viewport && overlay.layer.parentElement === pageView.div) {
+                return;
+            }
             const loading = this._loadingOverlays;
             if (loading.has(pageView)) {
                 return;
@@ -335,14 +371,24 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
             if (!this._enabled || this._document !== source || !this._app.pdfViewer.getCachedPageViews().has(pageView)) {
                 return;
             }
+            overlay?.layer.remove();
+            this._pageOverlays.delete(pageView.div);
+            if (this._hoveredPreview && !this._hoveredPreview.anchor.isConnected) {
+                this._setHoveredPreview(null);
+            }
             for (const annotation of annotations) {
                 if (!isInternalLinkAnnotation(annotation)) {
                     continue;
                 }
                 this._appendOverlay(pageView, annotation);
             }
-            this._syncPreviewTarget();
-            this._openHoveredPreview(true);
+            if (this._controlPressed) {
+                const previous = this._hoveredPreview;
+                this._syncPreviewTarget();
+                if (this._hoveredPreview !== previous) {
+                    this._openHoveredPreview(true);
+                }
+            }
         }
 
         _appendOverlay(pageView: PdfJsPageView, annotation: InternalLinkAnnotation): void {
@@ -366,7 +412,7 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
                     }
                 });
                 pageView.div.append(layer);
-                pageOverlay = { layer, links };
+                pageOverlay = { layer, viewport: pageView.viewport, links };
                 this._pageOverlays.set(pageView.div, pageOverlay);
             }
 
@@ -376,10 +422,12 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
             if (annotation.id) {
                 overlay.dataset.linkId = annotation.id;
             }
-            overlay.style.left = `${rect.left}px`;
-            overlay.style.top = `${rect.top}px`;
-            overlay.style.width = `${rect.width}px`;
-            overlay.style.height = `${rect.height}px`;
+            // The paper resizes immediately, before PDF.js redraws its layers after a wheel gesture.
+            const { width, height } = pageView.viewport;
+            overlay.style.left = `${100 * rect.left / width}%`;
+            overlay.style.top = `${100 * rect.top / height}%`;
+            overlay.style.width = `${100 * rect.width / width}%`;
+            overlay.style.height = `${100 * rect.height / height}%`;
 
             pageOverlay.links.set(overlay, { rect, dest: annotation.dest });
             pageOverlay.layer.append(overlay);
@@ -416,12 +464,10 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
         }
 
         _syncHoveredPreviewAtPointer(): boolean {
-            if (!this._pointerPosition) {
-                this._closeTimer.cancel();
-                return this._setHoveredPreview(null);
-            }
-            const { x, y } = this._pointerPosition;
-            const elements = document.elementsFromPoint(x, y);
+            const point = this._pointerPosition;
+            // After a focus change the cursor can already be over a link before our first pointermove.
+            const elements = point ? document.elementsFromPoint(point.x, point.y)
+                : [...document.querySelectorAll(".academic-citation-link:hover, .academic-citation-popup:hover")];
             const popupOpen = this._popup.classList.contains("is-open");
             if (popupOpen && elements.some(element => this._popup.contains(element))) {
                 this._closeTimer.cancel();
@@ -436,17 +482,19 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
                     break;
                 }
             }
-            const links = page && this._pageOverlays.get(page)?.links;
-            if (!anchor && page && links) {
+            const overlay = page && this._pageOverlays.get(page);
+            if (!anchor && page && overlay && point) {
                 const pageRect = page.getBoundingClientRect();
-                for (const [candidate, link] of links) {
-                    if (containsClientPointInPage(pageRect, link.rect, x, y)) {
+                const x = (point.x - pageRect.left - page.clientLeft) * overlay.viewport.width / page.clientWidth;
+                const y = (point.y - pageRect.top - page.clientTop) * overlay.viewport.height / page.clientHeight;
+                for (const [candidate, { rect }] of overlay.links) {
+                    if (x >= rect.left && x <= rect.left + rect.width && y >= rect.top && y <= rect.top + rect.height) {
                         anchor = candidate;
                         break;
                     }
                 }
             }
-            const link = anchor && links?.get(anchor);
+            const link = anchor && overlay?.links.get(anchor);
             if (anchor && link) {
                 this._closeTimer.cancel();
                 return this._setHoveredPreview({ anchor, link });
@@ -489,7 +537,7 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
             }
             this._refreshTimer.schedule(SCALE_RENDER_DEBOUNCE_MS, () => {
                 const hovered = this._hoveredPreview;
-                if (hovered && this._controlPressed && this._popup.classList.contains("is-open")) {
+                if (hovered && this._popup.classList.contains("is-open")) {
                     void this._showPopup(hovered.anchor, hovered.link, true);
                 }
             });
@@ -522,7 +570,7 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
                 const loading = popupPart("loading");
                 loading.textContent = loadingPreview;
                 preview.append(loading);
-                this._popup.replaceChildren(this._pageLabel, preview);
+                this._popup.replaceChildren(this._header, preview);
             }
             this._positionPopup(anchor);
 
@@ -546,7 +594,8 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
                 return;
             }
             if (image && image === cachedImage && !preserveScroll) {
-                this._excerpt.textContent = text || noNearbyText;
+                this._setExcerpt(text);
+                this._positionPopup(anchor);
                 return;
             }
             this._renderPopupContent(
@@ -570,8 +619,14 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
                 ? { top: previous.scrollTop / this._displayWidth, left: previous.scrollLeft / this._displayWidth }
                 : null;
             const surface = this._imageCache.display(image);
-            this._excerpt.textContent = text || noNearbyText;
-            this._popup.replaceChildren(this._pageLabel, this._excerpt);
+            this._setExcerpt(text);
+            previous?.remove();
+            if (!this._caption.isConnected) {
+                this._popup.append(this._caption);
+            }
+            if (!this._header.isConnected) {
+                this._popup.prepend(this._header);
+            }
             if (image && surface) {
                 const preview = popupPart("preview");
                 const content = document.createElement("div");
@@ -580,7 +635,7 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
                 surface.setAttribute("aria-hidden", "true");
                 content.append(surface);
                 preview.append(content);
-                this._excerpt.before(preview);
+                this._caption.before(preview);
                 this._scrollPreviewToDestination(preview, surface, image, destination, anchor, scroll);
             } else {
                 requestAnimationFrame(() => this._positionPopup(anchor));
@@ -589,11 +644,48 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
             this._displayDensity = this._getPreviewDensity();
         }
 
+        _setExcerpt(text: string): void {
+            const content = text || noNearbyText;
+            this._copyButton.hidden = !text || text === loadingPreview;
+            if (this._excerpt.textContent !== content) {
+                this._excerpt.textContent = content;
+                this._excerpt.scrollTop = 0;
+            }
+        }
+
+        async _copyExcerpt(): Promise<void> {
+            const text = this._excerpt.textContent;
+            if (!text || this._copyButton.hidden) {
+                return;
+            }
+            const requestId = this._previewRequestId;
+            let feedback: string;
+            try {
+                await navigator.clipboard.writeText(text);
+                feedback = "Copied";
+            } catch {
+                feedback = "Copy failed. Select the excerpt and use the copy shortcut.";
+            }
+            if (requestId === this._previewRequestId) {
+                this._setCopyFeedback(feedback);
+                this._copyFeedbackTimer.schedule(1800, () => this._setCopyFeedback("Copy excerpt"));
+            }
+        }
+
+        _setCopyFeedback(label: string): void {
+            this._copyButton.title = label;
+            this._copyButton.setAttribute("aria-label", label);
+            this._copyButton.classList.toggle("is-copied", label === "Copied");
+        }
+
         _isHoverSuppressed(): boolean {
             return performance.now() < this._suppressHoverUntil;
         }
 
         _hidePopup(): void {
+            this._copyFeedbackTimer.cancel();
+            this._setCopyFeedback("Copy excerpt");
+            this._copyButton.hidden = true;
             this._refreshTimer.cancel();
             this._previewRequestId++;
             this._cancelActiveRenderTask();
@@ -611,6 +703,9 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
                 return;
             }
             this._closeTimer.schedule(CLOSE_DELAY_MS, () => {
+                if (this._hasExcerptSelection()) {
+                    return;
+                }
                 if (this._pointerPosition && this._popup.classList.contains("is-open")) {
                     const { x, y } = this._pointerPosition;
                     const rect = this._popup.getBoundingClientRect();
@@ -634,13 +729,24 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
             const popup = document.createElement("div");
             popup.className = "academic-citation-popup";
             popup.draggable = false;
+            popup.addEventListener("pointerenter", () => this._closeTimer.cancel());
+            popup.addEventListener("pointerleave", () => {
+                if (!this._controlPressed) {
+                    this._scheduleClose();
+                }
+            });
+            window.addEventListener("pointerdown", event => {
+                if (popup.classList.contains("is-open") && event.target instanceof Node && !popup.contains(event.target)) {
+                    this._setHoveredPreview(null);
+                }
+            }, true);
             popup.addEventListener("dragstart", preventDefaultDrag);
             popup.addEventListener("wheel", event => {
                 if (!event.ctrlKey && !event.metaKey) {
                     return;
                 }
                 const scrollTarget = event.target instanceof Element
-                    ? event.target.closest<HTMLElement>(".academic-citation-popup__preview") ?? popup
+                    ? event.target.closest<HTMLElement>(".academic-citation-popup__preview, .academic-citation-popup__text") ?? popup
                     : popup;
                 const deltaScale = event.deltaMode === WheelEvent.DOM_DELTA_LINE
                     ? 16
@@ -692,12 +798,30 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
         }
 
         _positionPopup(anchor: HTMLElement): void {
-            const anchorRect = anchor.getBoundingClientRect();
-            const popupRect = this._popup.getBoundingClientRect();
-            const margin = 8;
-            const placement = choosePopupPlacement(anchorRect, popupRect, margin);
-            this._popup.style.left = `${placement.left}px`;
-            this._popup.style.top = `${placement.top}px`;
+            if (!anchor.isConnected) {
+                return;
+            }
+            const rect = anchor.getBoundingClientRect();
+            const margin = PREVIEW_VIEWPORT_MARGIN / 2;
+            const width = this._popup.getBoundingClientRect().width;
+            const roomRight = window.innerWidth - rect.right - 2 * margin;
+            const fitsBeside = width <= Math.max(roomRight, rect.left - 2 * margin);
+            const above = rect.top - 2 * margin;
+            const below = window.innerHeight - rect.bottom - 2 * margin;
+            const verticalRoom = Math.max(above, below);
+            const maxHeight = fitsBeside ? window.innerHeight - 2 * margin : verticalRoom;
+            this._popup.style.setProperty("--preview-available-height", `${Math.max(0, maxHeight)}px`);
+            const height = this._popup.getBoundingClientRect().height;
+            let left = rect.left;
+            let top: number;
+            if (!fitsBeside || height <= verticalRoom) {
+                top = height <= below || below >= above ? rect.bottom + margin : rect.top - margin - height;
+            } else {
+                left = width <= roomRight ? rect.right + margin : rect.left - margin - width;
+                top = rect.top + (rect.height - height) / 2;
+            }
+            this._popup.style.left = `${clamp(left, margin, Math.max(margin, window.innerWidth - width - margin))}px`;
+            this._popup.style.top = `${clamp(top, margin, Math.max(margin, window.innerHeight - height - margin))}px`;
         }
 
         async _getImagePreview(source: CitationPreviewDocument, pageNumber: number,
@@ -825,15 +949,6 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
             }
             this._pageOverlays.clear();
         }
-
-        _clearPageOverlays(pageDiv: HTMLElement): void {
-            const overlay = this._pageOverlays.get(pageDiv);
-            if (overlay) {
-                overlay.layer.textContent = "";
-                pageDiv.append(overlay.layer);
-                overlay.links.clear();
-            }
-        }
     }
 
     function isInternalLinkAnnotation(
@@ -871,14 +986,6 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
         return Math.min(Math.max(value, min), max);
     }
 
-    function containsClientPointInPage(pageRect: DOMRect, rect: ViewportRect, x: number, y: number): boolean {
-        const left = pageRect.left + rect.left;
-        const right = left + rect.width;
-        const top = pageRect.top + rect.top;
-        const bottom = top + rect.height;
-        return x >= left && x <= right && y >= top && y <= bottom;
-    }
-
     function isRenderingCancelled(error: unknown): boolean {
         return error instanceof Error && error.name === "RenderingCancelledException";
     }
@@ -886,57 +993,6 @@ import { CitationPreviewDocument, destinationPoint, type ResolvedDestination } f
     function preventDefaultDrag(event: DragEvent): void {
         event.preventDefault();
         event.stopPropagation();
-    }
-
-    function choosePopupPlacement(anchorRect: DOMRect, popupRect: DOMRect, margin: number): PopupPlacement {
-        const maxLeft = window.innerWidth - popupRect.width - margin;
-        const maxTop = window.innerHeight - popupRect.height - margin;
-        const candidates = [
-            {
-                left: anchorRect.left,
-                top: anchorRect.bottom + margin
-            },
-            {
-                left: anchorRect.left,
-                top: anchorRect.top - popupRect.height - margin
-            },
-            {
-                left: anchorRect.right + margin,
-                top: anchorRect.top + anchorRect.height / 2 - popupRect.height / 2
-            },
-            {
-                left: anchorRect.left - popupRect.width - margin,
-                top: anchorRect.top + anchorRect.height / 2 - popupRect.height / 2
-            }
-        ];
-
-        let best = candidates[0], bestScore = -Infinity;
-        for (const candidate of candidates) {
-            const score = scorePlacement(candidate, popupRect, margin);
-            if (score > bestScore) {
-                best = candidate;
-                bestScore = score;
-            }
-        }
-        return {
-            left: clamp(best.left, margin, Math.max(margin, maxLeft)),
-            top: clamp(best.top, margin, Math.max(margin, maxTop))
-        };
-    }
-
-    function scorePlacement(position: PopupPlacement, popupRect: DOMRect, margin: number): number {
-        const left = position.left;
-        const top = position.top;
-        const right = left + popupRect.width;
-        const bottom = top + popupRect.height;
-        const visibleWidth = Math.max(0, Math.min(right, window.innerWidth - margin) - Math.max(left, margin));
-        const visibleHeight = Math.max(0, Math.min(bottom, window.innerHeight - margin) - Math.max(top, margin));
-        const overflow =
-            Math.max(0, margin - left)
-            + Math.max(0, margin - top)
-            + Math.max(0, right - (window.innerWidth - margin))
-            + Math.max(0, bottom - (window.innerHeight - margin));
-        return visibleWidth * visibleHeight - overflow * 10000;
     }
 
     void pdfjsAdapter.whenInitialized().then(app => new CitationPreviewController(app).initialize()).catch(error => {

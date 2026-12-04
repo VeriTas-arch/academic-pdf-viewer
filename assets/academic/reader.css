@@ -1,3 +1,25 @@
+.textLayer .highlight.appended.glyphMatch {
+    background: transparent;
+    backdrop-filter: none;
+}
+
+.textLayer .glyphMatch::before {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    inset-block: 0;
+    left: var(--glyph-start);
+    width: var(--glyph-width);
+    background-color: var(--highlight-bg-color);
+    backdrop-filter: var(--highlight-backdrop-filter);
+    border-radius: inherit;
+}
+
+.textLayer .glyphMatch.selected::before {
+    background-color: var(--highlight-selected-bg-color);
+    backdrop-filter: var(--highlight-selected-backdrop-filter);
+}
+
 #toolbarViewer #pageNumber.toolbarField,
 #toolbarViewer #numPages.toolbarLabel {
     font-family: var(--vscode-font-family, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
@@ -56,6 +78,7 @@
 }
 
 #toolbarContainer #findbar {
+    --find-background: var(--vscode-editorWidget-background, var(--toolbar-bg-color));
     position: fixed;
     inset: var(--toolbar-height) 0 auto;
     width: 100%;
@@ -69,7 +92,13 @@
     border-block-end: 1px solid var(--toolbar-border-color);
     border-radius: 0;
     box-shadow: none;
-    background: var(--vscode-editorWidget-background, var(--toolbar-bg-color));
+    background: var(--find-background);
+}
+
+@media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+    body:not(.vscode-high-contrast, .vscode-high-contrast-light) #toolbarContainer #findbar {
+        background-color: color-mix(in srgb, var(--find-background) 90%, transparent);
+    }
 }
 
 #findbar::before, #findbar::after {
@@ -157,6 +186,41 @@
 
 #secondaryToolbar #academicFitWidth {
     display: none;
+}
+
+#academicDarkPaper::before {
+    mask-image: none;
+    background: transparent;
+    border: 1.5px solid currentColor;
+    border-radius: 50%;
+    box-shadow: inset 5px 0 currentColor;
+    box-sizing: border-box;
+}
+
+@media screen and (forced-colors: none) {
+    #viewer.academicDarkPaper {
+        --academic-paper-filter: url(#academicPaperInk) sepia(12%);
+    }
+
+    #viewer.academicDarkPaper .academicDarkSurface:not(.academicFigureMask) > canvas {
+        filter: var(--academic-paper-filter);
+    }
+
+    #viewer.academicDarkPaper :is(.academicFigureMask, .academicImagePage) > canvas {
+        filter: brightness(75%);
+    }
+
+    #viewer.academicDarkPaper .academicFigureMask::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        /* Undo the image dimming outside the figure before applying the paper colors. */
+        backdrop-filter: brightness(calc(1 / 0.75)) var(--academic-paper-filter);
+        mask-image: var(--academic-paper-mask, none);
+        mask-mode: luminance;
+        mask-size: 100% 100%;
+    }
 }
 
 @media (max-width: 560px) {
@@ -300,3 +364,24 @@ body.academicPdfDocumentUnavailable #academicPdfDocumentState {
 .academicPdfDiffStatus--modified {
     --academic-pdf-diff-accent: var(--vscode-gitDecoration-addedResourceForeground, #73c991);
 }
+
+.academic-section-picker[open] {
+    position: fixed;
+    margin: 12px auto auto;
+    width: min(32rem, 92vw);
+    box-sizing: border-box;
+    padding: 8px;
+    display: grid;
+    gap: 6px;
+    color: var(--vscode-quickInput-foreground, CanvasText);
+    background: var(--vscode-quickInput-background, Canvas);
+    border: 1px solid var(--vscode-widget-border, GrayText);
+    border-radius: 4px;
+}
+.academic-section-picker :is(input, select) {
+    min-width: 0;
+    font: inherit;
+    color: var(--vscode-input-foreground, CanvasText);
+    background: var(--vscode-input-background, Canvas);
+}
+.academic-section-picker [role="status"]:empty { display: none; }

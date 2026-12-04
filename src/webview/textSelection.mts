@@ -8,18 +8,47 @@ let copyMode = window.academicViewerConfiguration.copyMode ?? "paragraph";
 // A link lives in a different DOM layer from its printed characters. Let a
 // drag hit the underlying text in either direction, keeping a tap as a link.
 let pointerId: number | undefined;
-let linkStart: { x: number; y: number; caret: CaretPosition } | undefined;
+type TextPoint = Pick<CaretPosition, "offsetNode" | "offset">;
+let dragStart: { x: number; y: number; caret: TextPoint; link: boolean } | undefined;
 let draggedLink = false;
 
-function textCaret(x: number, y: number): CaretPosition | null {
+function textCaret(x: number, y: number, requireGlyphs = false): TextPoint | null {
     const caret = document.caretPositionFromPoint(x, y);
-    return caret?.offsetNode.nodeType === Node.TEXT_NODE && caret.offsetNode.parentElement?.closest(".textLayer")
-        ? caret : null;
+    const span = caret?.offsetNode.nodeType === Node.TEXT_NODE
+        && caret.offsetNode.parentElement?.closest<HTMLElement & { pdfGlyphEdges?: Float32Array }>(".textLayer span[dir]");
+    if (!span) {
+        return null;
+    }
+    const edges = span.pdfGlyphEdges;
+    // A rotated page has a different screen axis. Keep its native caret.
+    if (!edges || Number(span.closest(".textLayer")?.getAttribute("data-main-rotation"))) {
+        return requireGlyphs ? null : caret;
+    }
+    const rect = span.getBoundingClientRect();
+    const position = (x - rect.left) / rect.width;
+    let lo = 0, hi = edges.length / 2;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (position > (edges[2 * mid] + edges[2 * mid + 1]) / 2) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    // Find highlights split a run into several text nodes.
+    const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        if (lo <= node.length) {
+            return { offsetNode: node, offset: lo };
+        }
+        lo -= node.length;
+    }
+    return caret;
 }
 
 function finishDrag(): void {
     document.body.classList.remove("academicTextDrag");
-    linkStart = undefined;
+    dragStart = undefined;
     pointerId = undefined;
 }
 
@@ -40,32 +69,62 @@ window.addEventListener("pointerdown", event => {
     }
     document.body.classList.add("academicTextDrag");
     pointerId = event.pointerId;
+    const caret = !event.shiftKey && textCaret(event.clientX, event.clientY, !link);
     if (link) {
-        const caret = textCaret(event.clientX, event.clientY);
         document.body.classList.remove("academicTextDrag");
-        if (caret) {
-            linkStart = { x: event.clientX, y: event.clientY, caret };
-        }
+    }
+    if (caret) {
+        dragStart = { x: event.clientX, y: event.clientY, caret, link: !!link };
     }
 }, true);
 
-window.addEventListener("dragstart", event => { if (linkStart) { event.preventDefault(); } }, true);
+window.addEventListener("mousedown", event => { if (event.detail > 1) { dragStart = undefined; } }, true);
+window.addEventListener("dragstart", event => {
+    if (dragStart?.link) {
+        event.preventDefault();
+    } else {
+        finishDrag();
+    }
+}, true);
+function updateDrag(event: PointerEvent): void {
+    if (!dragStart || !dragStart.caret.offsetNode.isConnected
+        || Math.hypot(event.clientX - dragStart.x, event.clientY - dragStart.y) < 3) {
+        return;
+    }
+    const end = textCaret(event.clientX, event.clientY);
+    if (end) {
+        document.getSelection()?.setBaseAndExtent(dragStart.caret.offsetNode, dragStart.caret.offset, end.offsetNode, end.offset);
+    }
+}
 window.addEventListener("pointermove", event => {
-    if (!linkStart || event.pointerId !== pointerId ||
-        (!draggedLink && Math.hypot(event.clientX - linkStart.x, event.clientY - linkStart.y) < 3)) {
+    if (event.pointerId !== pointerId) {
+        return;
+    }
+    if (!(event.buttons & 1)) {
+        finishDrag();
+        return;
+    }
+    if (!dragStart?.link || (!draggedLink && Math.hypot(event.clientX - dragStart.x, event.clientY - dragStart.y) < 3)) {
         return;
     }
     draggedLink = true;
     document.body.classList.add("academicTextDrag");
-    const end = textCaret(event.clientX, event.clientY);
-    if (end && linkStart.caret.offsetNode.isConnected) {
-        document.getSelection()?.setBaseAndExtent(linkStart.caret.offsetNode, linkStart.caret.offset, end.offsetNode, end.offset);
+    updateDrag(event);
+}, true);
+window.addEventListener("pointerup", event => {
+    if (event.pointerId === pointerId) {
+        // Keep native dragging and edge auto-scroll, then settle both endpoints.
+        updateDrag(event);
+        finishDrag();
     }
 }, true);
-for (const type of ["pointerup", "pointercancel"] as const) {
-    window.addEventListener(type, event => { if (event.pointerId === pointerId) { finishDrag(); } }, true);
-}
+window.addEventListener("pointercancel", event => { if (event.pointerId === pointerId) { finishDrag(); } }, true);
 window.addEventListener("blur", finishDrag);
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+        finishDrag();
+    }
+});
 window.addEventListener("click", event => {
     if (draggedLink && event.detail > 0) {
         draggedLink = false;
@@ -183,50 +242,91 @@ function installTextSelection(bus: PdfJsEventBus): void {
             return;
         }
         geometry.delete(layer);
-        const spans = layer.querySelectorAll<HTMLElement>('span[role="presentation"][dir]');
+        // PDF.js removes role="presentation" when a text run owns a link.
+        // Those runs still occupy their original slot in the text stream.
+        const spans = layer.querySelectorAll<HTMLElement>("span[dir]");
         const fonts = new Set(Array.from(document.fonts, face => face.family));
+        const selectionFonts = new Set<string>();
         const [left, , , top] = source.viewport.viewBox;
         const width = source.viewport.viewBox[2] - left;
         const height = top - source.viewport.viewBox[1];
+        const runs = [];
         for (const [i, span] of spans.entries()) {
             const item = content.items[i];
             const font = item?.fontName && content.styles?.[item.fontName];
             const tx = item?.transform;
             if (!font || !tx || !item.width || item.str !== span.textContent || item.dir !== "ltr"
-                || font.vertical || tx[0] <= 0 || tx[3] <= 0 || tx[1] || tx[2]) {
+                || font.vertical || tx[0] * tx[3] - tx[1] * tx[2] <= 0) {
                 continue;
             }
-            const embedded = fonts.has(item.fontName!);
-            const family = embedded ? `"${item.fontName}", ${span.style.fontFamily}` : span.style.fontFamily;
-            context.font = `100px ${family}`;
-            const metrics = context.measureText(item.str);
-            const natural = metrics.width / 100;
-            if (!natural) {
+            const advance = Math.hypot(tx[0], tx[1]);
+            const size = Math.hypot(tx[2], tx[3]);
+            if (Math.abs(tx[0] * tx[2] + tx[1] * tx[3]) > 0.0001 * advance * size) {
+                continue; // Keep the native layout for skewed text.
+            }
+            const name = item.fontName!;
+            const embedded = fonts.has(name);
+            const objects = source.pdfPage?.commonObjs;
+            const substitute = !embedded && objects?.has(name) ? objects.get(name)?.systemFontInfo : undefined;
+            if (substitute) {
+                selectionFonts.add(substitute.loadedName);
+                span.style.fontFamily = substitute.css;
+                span.style.fontStyle = substitute.style.style;
+                span.style.fontWeight = substitute.style.weight;
+            } else if (embedded) {
+                selectionFonts.add(name);
+                span.style.fontFamily = `"${name}", ${span.style.fontFamily}`;
+            }
+            // Shape at a stable size. Zooming then scales the same glyph advances.
+            span.style.fontSize = "100px";
+            runs.push({ span, font, tx, advance, size, matchedFont: embedded || !!substitute, text: item.str, width: item.width });
+        }
+        // Idle cleanup may release every other font. Detached layers no longer pin any faces.
+        layer.dataset.pdfSelectionFonts = [...selectionFonts].join(" ");
+        // The DOM and canvas can resolve spaces to different fallback glyphs.
+        // Read the untransformed widths together after assigning all fonts.
+        const emWidths = runs.map(({ span }) => parseFloat(getComputedStyle(span).width) / 100);
+        const fontBoxes = new Map<string, number>();
+        for (const [i, { span, font, tx, advance, size, matchedFont, text, width: runWidth }] of runs.entries()) {
+            const natural = emWidths[i];
+            if (!(natural > 0)) {
+                span.style.removeProperty("font-size");
                 continue;
             }
-            const size = tx[3];
-            const spaces = item.str.match(/ /g)?.length ?? 0;
-            const spaceAdjustment = spaces ? (item.width / tx[0] - natural) / spaces : 0;
+            const spaces = text.match(/ /g)?.length ?? 0;
+            const spaceAdjustment = spaces ? (runWidth / advance - natural) / spaces : 0;
             // Justified text encodes the extra distance between words in the PDF.
             // Stretching every glyph to absorb it shifts carets within each word.
-            const adjustSpaces = embedded && spaces && Math.abs(spaceAdjustment) < 0.5;
-            const scaleX = adjustSpaces ? tx[0] / size : item.width / (natural * size);
+            const adjustSpaces = matchedFont && spaces && Math.abs(spaceAdjustment) < 0.5;
+            const scaleX = adjustSpaces ? advance / size : runWidth / (natural * size);
+            // Glyph positions are fractions of the PDF run's advance, including kerning.
+            if ("pdfGlyphEdges" in span) {
+                span.style.width = `${100 * runWidth / (size * scaleX)}px`;
+            }
             let scaleY = 1;
-            const fontBox = (metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent) / 100;
+            const canvasFont = `${span.style.fontStyle || "normal"} ${span.style.fontWeight || "normal"} 100px ${span.style.fontFamily}`;
+            let fontBox = fontBoxes.get(canvasFont);
+            if (fontBox === undefined) {
+                context.font = canvasFont;
+                const metrics = context.measureText("Mg");
+                fontBox = (metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent) / 100;
+                fontBoxes.set(canvasFont, fontBox);
+            }
             if (font.ascent && typeof font.descent === "number" && font.descent <= 0 && fontBox > 0) {
                 const pdfHeight = font.ascent - font.descent;
                 if (pdfHeight >= 0.5 && pdfHeight <= 1.8) {
                     scaleY = pdfHeight / fontBox;
                     span.style.lineHeight = String(fontBox);
-                    span.style.top = `${(top - tx[5] - font.ascent * size) * 100 / height}%`;
+                    span.style.left = `${(tx[4] - left - font.ascent * tx[1] * size / advance) * 100 / width}%`;
+                    span.style.top = `${(top - tx[5] - font.ascent * tx[0] * size / advance) * 100 / height}%`;
                 }
             }
-            span.style.left = `${(tx[4] - left) * 100 / width}%`;
-            span.style.fontFamily = family;
             if (adjustSpaces) {
                 span.style.wordSpacing = `${spaceAdjustment}em`;
             }
-            span.style.transform = `scale(${scaleX}, ${scaleY}) scale(var(--min-font-size-inv))`;
+            const angle = span.style.getPropertyValue("--rotate");
+            const rotation = angle ? `rotate(${angle}) ` : "";
+            span.style.transform = `${rotation}scale(${scaleX}, ${scaleY}) scale(calc(var(--total-scale-factor) * ${size / 100}))`;
         }
     });
 }

@@ -86,7 +86,19 @@ test("multi-column bibliography keeps a long entry, detached label, DOI and body
     assert.equal(preview(runs, 25, 190, "bib.other").includes("part two"), false);
 });
 
-test("figures, equations and uncertain labels retain the four-line context", () => {
+test("long captions reach their end without taking the next caption, column or body paragraph", () => {
+    const caption = ["Figure S6: Results.", ...Array.from({ length: 12 }, (_, i) => `Panel ${i + 1} results.`)];
+    const runs = caption.flatMap((text, i) => [
+        run(text, 45, 130 + i * 12, 140),
+        run("Other column.", 220, 130 + i * 12, 140)
+    ]);
+    runs.push(run("Figure S7: Another result.", 45, 286, 140), run("Body text.", 45, 320, 140));
+    assert.equal(preview(runs, 22, 45, "figure.S6"), caption.join(" "));
+    assert.equal(preview(runs, 122, 45), caption.join(" "));
+    assert.equal(preview(runs, 210, 45, "figure.S7"), "Figure S7: Another result.");
+});
+
+test("unidentified figures, equations and uncertain labels retain the four-line context", () => {
     const runs = ["[2] Panel A", "Samples", "[3] Panel B", "Results", "Other"].map(
         (text, i) => run(text, 45, 30 + 12 * i, 170));
     for (const name of ["figure.1", "equation.2", "section*.1"]) {

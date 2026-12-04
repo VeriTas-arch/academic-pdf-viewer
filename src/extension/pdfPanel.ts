@@ -27,7 +27,9 @@ interface PendingSyncTexForward extends SyncTexForwardLocation {
 export class PdfPanel {
     readonly subscriptions: vscode.Disposable[] = [];
     diff?: DiffPairSession;
+    diffData?: Uint8Array;
     ready = false;
+    scale?: number;
     startingDocument = false;
     private readonly ranges = new Map<number, { file: PdfRangeFile; lastRequestId: number; inFlight: number }>();
     latestDocumentLoadId?: number;
@@ -50,6 +52,7 @@ export class PdfPanel {
     }
 
     beginLoad(loadId: number): void {
+        this.scale = undefined;
         this.cancelReload();
         this.latestDocumentLoadId = loadId;
         this.postedDocumentLoadId = undefined;
@@ -72,6 +75,7 @@ export class PdfPanel {
         this.postedDocumentLoadId = undefined;
         this.pendingSyncTexForward = undefined;
         this.diff = undefined;
+        this.diffData = undefined;
         this.cancelReload();
         this.closeRanges();
     }
@@ -93,7 +97,7 @@ export class PdfPanel {
                 message = { type: 'document.loadRange', loadId, size: file.size, data, fingerprint, preserveView,
                     filename };
             } else {
-                const data = await document.readBytes();
+                const data = this.diffData ?? await document.readBytes();
                 message = { type: 'document.load', loadId, data: toArrayBuffer(data),
                     isMissingRevision: document.isMissingRevision, fingerprint, preserveView, filename };
             }

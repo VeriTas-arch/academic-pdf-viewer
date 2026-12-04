@@ -18,6 +18,8 @@ The most recent failed run is retained at `.vscode-test/runs/last-failed/`, incl
 
 Press <kbd>F5</kbd> in VS Code to open the manual fixtures with `customEditorDiffs` and the built-in SyncTeX bridge enabled. Trust the workspace if prompted, then open `synctex/fixture.tex` in that Extension Development Host to test forward and inverse search.
 
+To check citation hover after an editor switch, open a linked PDF in the built-in **PDF Preview** and choose **Reopen Editor With… → Academic PDF Viewer**. Without clicking the page, try both hovering over a citation before pressing Ctrl and holding Ctrl before moving onto it. Release Ctrl over the citation to dismiss the preview, then repeat and move into the excerpt before releasing Ctrl to select and copy text.
+
 ## Build and release
 
 Build both channels from the same checkout, or build either one independently.
@@ -46,7 +48,7 @@ npm run pdfjs:update -- --version x.y.z
 
 The official release URL, archive digest and asset exclusions are recorded in [`vendor.json`](../assets/pdfviewer/vendor.json). The extension owns `assets/pdfviewer/lib/pdf.css`.
 
-After verifying the archive, the updater applies the [reader search patch](../scripts/pdfjs-reader.patch) to the staged viewer with Git. It preserves PDF.js text normalization, matching and highlights, and changes when pages are searched. An incompatible patch stops the update before replacing the installed viewer. `pdfjs:verify` checks the patch offline. Git is a development dependency for these two commands.
+After verifying the archive, the updater applies the [reader patch](../scripts/pdfjs-reader.patch) to the staged distribution with Git. The patch preserves PDF.js text normalization and matching, and changes when pages are searched. Rendered text runs carry horizontal glyph bounds for mouse selection and search highlights when their glyphs map directly to left-to-right text. The full-document search stream only extracts text. The patch also leaves Ctrl+G and Cmd+G to VS Code so jumping to a page cannot advance the search. During idle cleanup, PDF.js retains the font faces listed by mounted selection layers. Closing the document releases those faces. An incompatible patch stops the update before replacing the installed viewer. `pdfjs:verify` checks the patch offline. Git is a development dependency for these two commands.
 
 ## Remote PDF performance
 

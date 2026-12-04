@@ -31,7 +31,12 @@ interface DiffNavigationResult {
     changes: PdfDiffChange[];
 }
 
+export type ReaderAction = 'goToPage' | 'goToSection' | 'findNext' | 'findPrevious' | 'zoomIn' | 'zoomOut';
+export type ReaderZoom = number | 'auto' | 'page-width' | 'page-fit';
+
 export type ExtensionToWebviewMessage =
+    | { type: 'reader.action'; action: ReaderAction }
+    | { type: 'reader.setZoom'; zoom: ReaderZoom }
     | { type: 'selection.copyParagraph'; requestId: number }
     | { type: 'selection.configure'; copyMode: CopyMode }
     | { type: 'navigation.back' }
@@ -167,6 +172,7 @@ export interface SyncTexInverseEvent extends SyncTexPosition, Partial<SyncTexTex
 }
 
 export type WebviewToExtensionMessage =
+    | { type: 'reader.scale'; loadId: number; scale: number }
     | { type: 'selection.paragraph'; requestId: number; text: string }
     | { type: 'navigation.keyUp'; direction: NavigationDirection }
     | Omit<SyncTexInverseEvent, 'pdfUri'>
@@ -205,6 +211,13 @@ export function isExtensionToWebviewMessage(value: unknown): value is ExtensionT
     switch (value.type) {
         case 'selection.copyParagraph':
             return isPositiveInteger(value.requestId);
+        case 'reader.action':
+            return value.action === 'goToPage' || value.action === 'goToSection'
+                || value.action === 'findNext' || value.action === 'findPrevious'
+                || value.action === 'zoomIn' || value.action === 'zoomOut';
+        case 'reader.setZoom':
+            return value.zoom === 'auto' || value.zoom === 'page-fit' || value.zoom === 'page-width'
+                || (typeof value.zoom === 'number' && value.zoom >= 0.1 && value.zoom <= 10);
         case 'selection.configure':
             return value.copyMode === 'original' || value.copyMode === 'paragraph';
         case 'navigation.back':
@@ -296,6 +309,9 @@ export function isWebviewToExtensionMessage(value: unknown): value is WebviewToE
     switch (value.type) {
         case 'selection.paragraph':
             return isPositiveInteger(value.requestId) && typeof value.text === 'string';
+        case 'reader.scale':
+            return isPositiveInteger(value.loadId) && typeof value.scale === 'number'
+                && Number.isFinite(value.scale) && value.scale > 0;
         case 'navigation.keyUp':
             return value.direction === 'back' || value.direction === 'forward';
         case 'synctex.inverse':

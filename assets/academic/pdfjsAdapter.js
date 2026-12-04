@@ -151,6 +151,18 @@
                 matchIdx: selected?.matchIdx ?? -1
             };
         },
+        repeatFind(application, previous) {
+            const { findBar: bar } = application;
+            if (!bar.findField.value) {
+                bar.open();
+            }
+            else if (pendingFind?.state.query === bar.findField.value) {
+                pendingFind.repeat(previous);
+            }
+            else {
+                bar.dispatchEvent("again", previous);
+            }
+        },
         restoreFindState(application, state) {
             pendingFind?.abort.abort();
             const { findBar: bar, findController: controller, eventBus } = application;
@@ -166,11 +178,17 @@
             }
             const abort = new AbortController();
             const options = { signal: abort.signal };
-            pendingFind = { state, abort };
-            abort.signal.addEventListener("abort", () => { pendingFind = undefined; }, { once: true });
+            const restored = Promise.withResolvers();
+            abort.signal.addEventListener("abort", () => {
+                pendingFind = undefined;
+                restored.resolve(false);
+            }, { once: true });
             eventBus.on("pagesdestroy", () => abort.abort(), options);
             let started = false;
             const search = () => {
+                if (started) {
+                    return;
+                }
                 started = true;
                 const viewer = application.pdfViewer;
                 let seeded = false;
@@ -208,6 +226,7 @@
                                 }
                                 container.scrollTo(scrollLeft, scrollTop);
                                 viewer.update();
+                                restored.resolve(true);
                             }
                         }
                         finally {
@@ -219,6 +238,20 @@
                 bar.dispatchEvent("again");
                 eventBus.on("find", () => abort.abort(), options);
                 eventBus.on("findbarclose", () => abort.abort(), options);
+            };
+            // A hidden bar defers indexing. Restore its match before applying keyboard steps in order.
+            let steps = restored.promise;
+            pendingFind = {
+                state, abort,
+                repeat(previous) {
+                    steps = steps.then(ready => {
+                        if (ready) {
+                            bar.dispatchEvent("again", previous);
+                        }
+                        return ready;
+                    });
+                    search();
+                },
             };
             if (state.opened) {
                 search();

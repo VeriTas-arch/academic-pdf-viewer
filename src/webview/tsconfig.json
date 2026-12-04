@@ -4,8 +4,8 @@
         "moduleResolution": "Bundler",
         "rewriteRelativeImportExtensions": true,
         "target": "ES2022",
-        "outDir": "tmp/webview-build",
-        "rootDir": "src",
+        "outDir": "../../tmp/webview-build",
+        "rootDir": "..",
         "lib": [
             "ES2022",
             "ES2024.Promise",
@@ -22,8 +22,8 @@
         "ignoreDeprecations": "6.0"
     },
     "include": [
-        "src/webview/**/*.ts",
-        "src/webview/**/*.mts",
-        "src/shared/protocol.ts"
+        "**/*.ts",
+        "**/*.mts",
+        "../shared/protocol.ts"
     ]
 }

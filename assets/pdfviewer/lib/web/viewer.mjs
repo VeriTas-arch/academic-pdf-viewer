@@ -13441,6 +13441,12 @@ class TextHighlighter {
       if (className) {
         const span = document.createElement("span");
         span.className = `${className} appended`;
+        const edges = div.pdfGlyphEdges;
+        if (edges && content.length) {
+          span.classList.add("glyphMatch");
+          span.style.setProperty("--glyph-start", `${100 * edges[2 * fromOffset]}%`);
+          span.style.setProperty("--glyph-width", `${100 * (edges[2 * (fromOffset + content.length) - 1] - edges[2 * fromOffset])}%`);
+        }
         span.append(node);
         div.append(span);
         return className.includes("selected") ? span : null;
@@ -20951,25 +20957,6 @@ function onKeyDown(evt) {
       case 70:
         if (!this.supportsIntegratedFind && !evt.shiftKey) {
           this.findBar?.open();
-          handled = true;
-        }
-        break;
-      case 71:
-        if (!this.supportsIntegratedFind) {
-          const {
-            state
-          } = this.findController;
-          if (state) {
-            const newState = {
-              source: window,
-              type: "again",
-              findPrevious: cmd === 5 || cmd === 12
-            };
-            eventBus.dispatch("find", {
-              ...state,
-              ...newState
-            });
-          }
           handled = true;
         }
         break;

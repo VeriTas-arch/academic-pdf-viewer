@@ -40,6 +40,9 @@ export function activate(context: vscode.ExtensionContext): AcademicPdfViewerApi
         vscode.commands.registerCommand('academicPdfViewer.navigateBack', () => provider.navigate('back')),
         vscode.commands.registerCommand('academicPdfViewer.navigateForward', () => provider.navigate('forward')),
         vscode.commands.registerCommand('academicPdfViewer.reload', () => provider.reloadActive()),
+        ...(['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut'] as const).map(action =>
+            vscode.commands.registerCommand(`academicPdfViewer.${action}`, () => provider.readerAction(action))),
+        vscode.commands.registerCommand('academicPdfViewer.selectZoom', () => provider.selectZoom()),
         vscode.commands.registerCommand('academicPdfViewer.copyAsParagraph', () => provider.copyAsParagraph()),
         vscode.commands.registerCommand('academicPdfViewer.tex.synctexForward', tex.synctexForward),
         vscode.commands.registerCommand('academicPdfViewer.tex.synctexInverse', () => provider.inverseSyncTexFromContextMenu()),

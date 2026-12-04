@@ -2,7 +2,7 @@
     "name": "academic-pdf-viewer",
     "displayName": "Academic PDF Viewer",
     "description": "A VS Code PDF reader for academic papers.",
-    "version": "1.4.0",
+    "version": "1.6.0",
     "icon": "image/icon.png",
     "publisher": "ovolab-veritas",
     "repository": {
@@ -114,11 +114,55 @@
                 "title": "PDF Diff: Next Change",
                 "icon": "$(arrow-down)",
                 "enablement": "activeCustomEditorId == academicPdfViewer.pdf && academicPdfViewer.diffActive && academicPdfViewer.diffHighlightsEnabled"
+            },
+            {
+                "command": "academicPdfViewer.goToPage",
+                "title": "PDF: Go to Page",
+                "enablement": "activeCustomEditorId == academicPdfViewer.pdf"
+            },
+            {
+                "command": "academicPdfViewer.goToSection",
+                "title": "PDF: Go to Section",
+                "enablement": "activeCustomEditorId == academicPdfViewer.pdf"
+            },
+            {
+                "command": "academicPdfViewer.findNext",
+                "title": "PDF: Find Next",
+                "enablement": "activeCustomEditorId == academicPdfViewer.pdf"
+            },
+            {
+                "command": "academicPdfViewer.findPrevious",
+                "title": "PDF: Find Previous",
+                "enablement": "activeCustomEditorId == academicPdfViewer.pdf"
+            },
+            {
+                "command": "academicPdfViewer.zoomIn",
+                "title": "PDF: Zoom In",
+                "enablement": "activeCustomEditorId == academicPdfViewer.pdf",
+                "icon": "$(zoom-in)"
+            },
+            {
+                "command": "academicPdfViewer.zoomOut",
+                "title": "PDF: Zoom Out",
+                "enablement": "activeCustomEditorId == academicPdfViewer.pdf",
+                "icon": "$(zoom-out)"
+            },
+            {
+                "command": "academicPdfViewer.selectZoom",
+                "title": "PDF: Select Zoom",
+                "enablement": "activeCustomEditorId == academicPdfViewer.pdf"
             }
         ],
         "configuration": {
             "title": "Academic PDF Viewer",
             "properties": {
+                "academicPdfViewer.experimental.autoReload": {
+                    "type": "boolean",
+                    "default": false,
+                    "scope": "resource",
+                    "tags": ["experimental"],
+                    "description": "Reload ordinary PDF readers when the file changes on disk and keep the current reading position and zoom. PDF diffs are refreshed manually."
+                },
                 "academicPdfViewer.copy.mode": {
                     "type": "string",
                     "enum": [
@@ -259,6 +303,34 @@
                 {
                     "command": "academicPdfViewer.tex.synctexInverse",
                     "when": "false"
+                },
+                {
+                    "command": "academicPdfViewer.goToPage",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf"
+                },
+                {
+                    "command": "academicPdfViewer.goToSection",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf"
+                },
+                {
+                    "command": "academicPdfViewer.findNext",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf"
+                },
+                {
+                    "command": "academicPdfViewer.findPrevious",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf"
+                },
+                {
+                    "command": "academicPdfViewer.zoomIn",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf"
+                },
+                {
+                    "command": "academicPdfViewer.zoomOut",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf"
+                },
+                {
+                    "command": "academicPdfViewer.selectZoom",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf"
                 }
             ],
             "editor/title": [
@@ -291,6 +363,16 @@
                     "command": "academicPdfViewer.nextDiffChange",
                     "when": "activeCustomEditorId == academicPdfViewer.pdf && academicPdfViewer.diffActive && academicPdfViewer.diffHighlightsEnabled",
                     "group": "navigation@3"
+                },
+                {
+                    "command": "academicPdfViewer.zoomIn",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf",
+                    "group": "navigation@6"
+                },
+                {
+                    "command": "academicPdfViewer.zoomOut",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf",
+                    "group": "navigation@5"
                 }
             ],
             "editor/context": [
@@ -317,15 +399,38 @@
                 "key": "ctrl+alt+d",
                 "mac": "cmd+alt+d",
                 "when": "activeCustomEditorId == academicPdfViewer.pdf && academicPdfViewer.diffActive"
+            },
+            {
+                "command": "academicPdfViewer.goToPage",
+                "key": "ctrl+g",
+                "when": "activeCustomEditorId == academicPdfViewer.pdf && editorAreaFocus"
+            },
+            {
+                "command": "academicPdfViewer.findNext",
+                "key": "f3",
+                "mac": "cmd+g",
+                "when": "activeCustomEditorId == academicPdfViewer.pdf && editorAreaFocus"
+            },
+            {
+                "command": "academicPdfViewer.findPrevious",
+                "key": "shift+f3",
+                "mac": "shift+cmd+g",
+                "when": "activeCustomEditorId == academicPdfViewer.pdf && editorAreaFocus"
+            },
+            {
+                "command": "academicPdfViewer.goToSection",
+                "key": "ctrl+shift+o",
+                "mac": "cmd+shift+o",
+                "when": "activeCustomEditorId == academicPdfViewer.pdf && editorAreaFocus"
             }
         ]
     },
     "scripts": {
         "vscode:prepublish": "npm run --silent build",
         "build": "node ./scripts/clean.mjs && npm run --silent compile",
-        "check": "npm run --silent build && tsc -p ./tsconfig.scripts.json && npm run --silent lint",
+        "check": "npm run --silent build && tsc -p scripts && npm run --silent lint",
         "clean": "node ./scripts/clean.mjs",
-        "compile": "tsc -p ./ && tsc -p ./tsconfig.webview.json && node ./scripts/copyWebviewBuild.mts",
+        "compile": "tsc -p ./ && tsc -p src/webview && node ./scripts/copyWebviewBuild.mts",
         "lint": "eslint \"src/**/*.ts\" \"src/**/*.mts\" \"scripts/**/*.mts\"",
         "package:vsix": "npm run --silent build && node ./scripts/packageVsix.mts",
         "pdfjs:check": "node ./scripts/pdfjsVendor.mts check",

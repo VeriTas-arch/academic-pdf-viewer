@@ -78,12 +78,12 @@ export class PdfDocument implements vscode.CustomDocument {
         return { bytes, cancellation, readers: 0 };
     }
 
-    replaceBuffer(contents?: { data: Uint8Array; source: PdfDataSource }): void {
+    replaceBuffer(contents?: { data?: Uint8Array; source: PdfDataSource }): void {
         this.pendingRead = undefined;
         this.data = contents?.data;
         this.source = contents?.source;
         if (contents) {
-            this.size = contents.data.byteLength;
+            this.size = contents.data?.byteLength ?? contents.source.size;
         }
     }
 

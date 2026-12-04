@@ -2,6 +2,32 @@
 
 All notable changes to the Academic PDF Viewer extension are documented in this file.
 
+## [1.6.0] - 2026-12-04
+
+### Added
+
+- Choose **More → Dark paper** for charcoal pages and warm light text. Chart backgrounds and labels follow the paper color. Photos, color bars and recognized heatmap grids retain their tonal scale.
+
+### Fixed
+
+- Align partial-word selections and search highlights with the printed glyphs in horizontal left-to-right text, including words with uneven letter spacing.
+
+## [1.5.0] - 2026-12-03
+
+### Added
+
+- Jump to a page by number or label, search the document outline, and move between search matches with keyboard shortcuts even after closing Find.
+- Zoom from the editor title or choose a zoom level from the status bar. The reader also restores each PDF's scrolling mode and spread layout.
+- Select and copy text from a citation preview, or use its copy button to copy the full excerpt.
+- Enable `academicPdfViewer.experimental.autoReload` to reload ordinary readers when the file changes on disk and keep the reading position and zoom. The setting defaults to off.
+
+### Fixed
+
+- Restore Ctrl-hover previews when switching from the built-in PDF preview. Keep the popup clear of the citation in narrow editors and preserve it when neighboring pages redraw.
+- Align search highlights with linked and rotated text and across line breaks.
+- Keep fitting pages centered when wheel zoom crosses the horizontal scrollbar threshold. Wider pages follow the pointer within their horizontal scroll range.
+- Recover history navigation and text selection when a key or mouse button is released outside the reader.
+
 ## [1.4.0] - 2026-11-28
 
 ### Changed

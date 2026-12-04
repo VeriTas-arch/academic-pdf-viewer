@@ -99,7 +99,20 @@
      });
      this.bar.addEventListener("keydown", ({
        keyCode,
-@@ -19150,6 +19176,7 @@
+@@ -13415,6 +13441,12 @@
+       if (className) {
+         const span = document.createElement("span");
+         span.className = `${className} appended`;
++        const edges = div.pdfGlyphEdges;
++        if (edges && content.length) {
++          span.classList.add("glyphMatch");
++          span.style.setProperty("--glyph-start", `${100 * edges[2 * fromOffset]}%`);
++          span.style.setProperty("--glyph-width", `${100 * (edges[2 * (fromOffset + content.length) - 1] - edges[2 * fromOffset])}%`);
++        }
+         span.append(node);
+         div.append(span);
+         return className.includes("selected") ? span : null;
+@@ -19150,6 +19182,7 @@
      const findController = this.findController = new PDFFindController({
        linkService,
        eventBus,
@@ -107,3 +120,135 @@
        updateMatchesCountOnProgress: true
      });
      const pdfScriptingManager = this.pdfScriptingManager = new PDFScriptingManager({
+@@ -20924,25 +20957,6 @@
+       case 70:
+         if (!this.supportsIntegratedFind && !evt.shiftKey) {
+           this.findBar?.open();
+-          handled = true;
+-        }
+-        break;
+-      case 71:
+-        if (!this.supportsIntegratedFind) {
+-          const {
+-            state
+-          } = this.findController;
+-          if (state) {
+-            const newState = {
+-              source: window,
+-              type: "again",
+-              findPrevious: cmd === 5 || cmd === 12
+-            };
+-            eventBus.dispatch("find", {
+-              ...state,
+-              ...newState
+-            });
+-          }
+           handled = true;
+         }
+         break;
+--- a/build/pdf.mjs
++++ b/build/pdf.mjs
+@@ -12817,12 +12817,25 @@
+     }
+     return this.#styleSheet = this.styleElement.sheet;
+   }
+-  clear() {
+-    for (const nativeFontFace of this.#nativeFontFaces) {
+-      this._document.fonts.delete(nativeFontFace);
+-    }
+-    this.#nativeFontFaces.clear();
+-    this.#systemFonts.clear();
++  clear(keepSelectionFonts = false) {
++    const needed = new Set();
++    if (keepSelectionFonts) {
++      for (const layer of this._document?.querySelectorAll("[data-pdf-selection-fonts]") ?? []) {
++        for (const family of layer.dataset.pdfSelectionFonts.split(" ")) {
++          needed.add(family);
++        }
++      }
++    }
++    for (const family of this.#systemFonts) {
++      if (!needed.has(family)) {
++        this.#systemFonts.delete(family);
++      }
++    }
++    for (const face of this.#nativeFontFaces) {
++      if (!needed.delete(face.family)) {
++        this.removeNativeFontFace(face);
++      }
++    }
+     if (this.#styleSheet) {
+       const {
+         adoptedStyleSheets
+@@ -15981,6 +15994,9 @@
+   }
+   #appendText(geom) {
+     const textDiv = document.createElement("span");
++    if (geom.glyphEdges) {
++      textDiv.pdfGlyphEdges = geom.glyphEdges;
++    }
+     const textDivProperties = {
+       angle: 0,
+       canvasWidth: 0,
+@@ -17747,7 +17763,7 @@
+     }
+     this.commonObjs.clear();
+     if (!keepLoadedFonts) {
+-      this.fontLoader.clear();
++      this.fontLoader.clear(true);
+     }
+     this.rendererWorker?.cleanup(keepLoadedFonts);
+     this.#methodPromises.clear();
+--- a/build/pdf.worker.mjs
++++ b/build/pdf.worker.mjs
+@@ -35937,6 +35937,9 @@
+       fontName: null,
+       hasEOL: false
+     };
++    // The visible text layer requests both flags. Full-document find needs only strings.
++    const collectGlyphEdges = includeMarkedContent && disableNormalization && !intersector;
++    let glyphEdges = null;
+     const twoLastChars = [" ", " "];
+     let twoLastCharsPos = 0;
+     function saveLastChar(char) {
+@@ -36019,6 +36022,8 @@
+       }
+       textContentItem.fontName = loadedName;
+       const trm = textContentItem.transform = getCurrentTextTransform();
++      glyphEdges = collectGlyphEdges && !font.vertical && trm[0] > 0 && trm[3] > 0 &&
++        trm[1] === 0 && trm[2] === 0 ? [] : null;
+       if (!font.vertical) {
+         textContentItem.width = textContentItem.totalWidth = 0;
+         textContentItem.height = textContentItem.totalHeight = Math.hypot(trm[2], trm[3]);
+@@ -36069,6 +36074,11 @@
+       }
+       const bidiResult = bidi(text, -1, textChunk.vertical);
+       return {
++        ...(glyphEdges && textChunk.totalWidth > 0 && bidiResult.dir === "ltr" &&
++          bidiResult.str === text && glyphEdges.length === 2 * text.length &&
++          glyphEdges.every((x, i) => Number.isFinite(x) && (i < 2 || x >= glyphEdges[i - 2])) && {
++          glyphEdges: Float32Array.from(glyphEdges, x => x / textChunk.totalWidth)
++        }),
+         str: bidiResult.str,
+         dir: bidiResult.dir,
+         width: Math.abs(textChunk.totalWidth),
+@@ -36304,6 +36314,19 @@
+         if (saveLastChar(glyphUnicode)) {
+           textChunk.str.push(" ");
+           intersector?.addExtraChar(" ");
++        }
++        if (glyphEdges) {
++          if (glyphUnicode.length !== 1 || scaledDim <= 0) {
++            glyphEdges = null;
++          } else {
++            const end = textChunk.prevTransform[4] - textChunk.transform[4];
++            const start = end - scaledDim * textChunk.textAdvanceScale;
++            // A synthetic space spans the gap preceding this glyph.
++            if (glyphEdges.length < 2 * textChunk.str.length) {
++              glyphEdges.push(glyphEdges.at(-1) ?? 0, start);
++            }
++            glyphEdges.push(start, end);
++          }
+         }
+         if (!intersector) {
+           textChunk.str.push(glyphUnicode);

@@ -34,7 +34,9 @@ Open a PDF. If another editor opens, choose **Reopen Editor With...** → **Acad
 
 Open PDFs through VS Code. The reader displays existing annotations and filled form values in read-only mode. Use the toolbar for search, zoom, outline, page navigation, and text selection. Choose **More → Print** to print, or **More → Page Width** to fit the paper in a narrow editor.
 
-Select a word or short phrase and press **Ctrl+F** (**Cmd+F** on macOS) to find it in the paper. In a narrow editor, expand **Find options** to change matching options. Switching tabs preserves the search, current match, sidebar and navigation history. The reader also remembers each file's zoom, including **Page Width**, when you reopen it.
+Choose **More → Dark paper** to read on charcoal paper with warm light text. Chart backgrounds and labels follow the paper color. Photos, color bars and recognized heatmap grids are dimmed in place to preserve their tonal scale. Choose **Dark paper** again to return to the original colors.
+
+Select a word or short phrase and press **Ctrl+F** (**Cmd+F** on macOS) to find it in the paper. In a narrow editor, expand **Find options** to change matching options. Switching tabs preserves the search, current match, sidebar and navigation history. When you reopen a PDF, the reader restores its zoom (including **Page Width**), scrolling mode and spread layout.
 
 Copying a passage with **Ctrl+C** (**Cmd+C** on macOS) joins wrapped lines and removes recognizable margin line numbers by default. To preserve the original line breaks, set `academicPdfViewer.copy.mode` to `original`. You can also use **PDF: Copy as Paragraph** from the selection's context menu or assign it a separate keyboard shortcut.
 
@@ -53,8 +55,8 @@ Inspect embedded citation, figure, equation, and section links without leaving y
 </p>
 
 1. Hold <kbd>Ctrl</kbd> while hovering over a linked reference, or focus the link with <kbd>Tab</kbd> and hold <kbd>Ctrl</kbd>.
-2. Read the destination preview; move into the popup to scroll it while holding Control.
-3. Release Control to close it, or click the original link to navigate normally.
+2. Move into the preview and release <kbd>Ctrl</kbd>. Click the copy button in its upper-right corner to copy the full excerpt, or select part of the text beneath the page image and press <kbd>Ctrl</kbd>+<kbd>C</kbd> (<kbd>Cmd</kbd>+<kbd>C</kbd> on macOS).
+3. Press <kbd>Esc</kbd> or click outside to dismiss the preview. Releasing <kbd>Ctrl</kbd> over the original link also closes it.
 
 PDFs without internal link annotations remain readable but cannot provide previews. Preview quality depends on the PDF's destinations and text layer.
 
@@ -94,9 +96,14 @@ Pages are compared on demand, so navigating across many uncached or complex page
 | Action | Default shortcut | Availability |
 | --- | --- | --- |
 | Back / forward | Mouse Back / Forward or <kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>Alt</kbd>+<kbd>→</kbd> | Any viewer tab |
+| Go to a page number or label | <kbd>Ctrl</kbd>+<kbd>G</kbd> (also on macOS) | Any viewer tab |
+| Next / previous search match | <kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd> (<kbd>Cmd</kbd>+<kbd>G</kbd> / <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> on macOS) | Also works after closing Find |
+| Find a section in the outline | <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | PDFs with an outline |
 | Zoom around pointer | <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Wheel</kbd> | Any viewer tab |
 | Preview internal link | Hold <kbd>Ctrl</kbd> while hovering | PDFs with internal links |
 | Toggle diff highlights | <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Active PDF diff in Beta |
+
+Use the editor title buttons to zoom in or out. Click the zoom percentage in the status bar to choose a percentage, fit the page, or fit its width. When the page fits horizontally, wheel zoom keeps it centered and holds the reading line under the pointer.
 
 `PDF: Reload`, `PDF: Toggle Link Preview`, and `PDF Diff: Previous Change` / `PDF Diff: Next Change` are available in the Command Palette when applicable. Assign custom bindings in VS Code's Keyboard Shortcuts editor.
 
@@ -117,6 +124,7 @@ Find all options under **Academic PDF Viewer** in VS Code Settings. The names be
 
 | Setting | Default | Description |
 | --- | --- | --- |
+| `experimental.autoReload` | `false` | Reload an open PDF when its file changes on disk, keeping the reading position and zoom. Applies to ordinary readers. Use `PDF: Reload` for diffs. |
 | `copy.mode` | `paragraph` | Join wrapped lines when copying a passage. Choose `original` to keep the PDF text as selected. Changes take effect in open PDFs. |
 | `linkPreview.enabled` | `true` | Enables Control-hover previews. `PDF: Toggle Link Preview` changes this for the current window. |
 | `linkPreview.resolutionScale` | `0` | Automatic screen-density adaptation, with at least 2 image pixels per CSS pixel. `1`–`4` select fixed density without changing popup size. |

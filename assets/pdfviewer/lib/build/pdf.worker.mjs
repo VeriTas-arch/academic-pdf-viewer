@@ -35937,6 +35937,9 @@ class PartialEvaluator {
       fontName: null,
       hasEOL: false
     };
+    // The visible text layer requests both flags. Full-document find needs only strings.
+    const collectGlyphEdges = includeMarkedContent && disableNormalization && !intersector;
+    let glyphEdges = null;
     const twoLastChars = [" ", " "];
     let twoLastCharsPos = 0;
     function saveLastChar(char) {
@@ -36019,6 +36022,8 @@ class PartialEvaluator {
       }
       textContentItem.fontName = loadedName;
       const trm = textContentItem.transform = getCurrentTextTransform();
+      glyphEdges = collectGlyphEdges && !font.vertical && trm[0] > 0 && trm[3] > 0 &&
+        trm[1] === 0 && trm[2] === 0 ? [] : null;
       if (!font.vertical) {
         textContentItem.width = textContentItem.totalWidth = 0;
         textContentItem.height = textContentItem.totalHeight = Math.hypot(trm[2], trm[3]);
@@ -36069,6 +36074,11 @@ class PartialEvaluator {
       }
       const bidiResult = bidi(text, -1, textChunk.vertical);
       return {
+        ...(glyphEdges && textChunk.totalWidth > 0 && bidiResult.dir === "ltr" &&
+          bidiResult.str === text && glyphEdges.length === 2 * text.length &&
+          glyphEdges.every((x, i) => Number.isFinite(x) && (i < 2 || x >= glyphEdges[i - 2])) && {
+          glyphEdges: Float32Array.from(glyphEdges, x => x / textChunk.totalWidth)
+        }),
         str: bidiResult.str,
         dir: bidiResult.dir,
         width: Math.abs(textChunk.totalWidth),
@@ -36304,6 +36314,19 @@ class PartialEvaluator {
         if (saveLastChar(glyphUnicode)) {
           textChunk.str.push(" ");
           intersector?.addExtraChar(" ");
+        }
+        if (glyphEdges) {
+          if (glyphUnicode.length !== 1 || scaledDim <= 0) {
+            glyphEdges = null;
+          } else {
+            const end = textChunk.prevTransform[4] - textChunk.transform[4];
+            const start = end - scaledDim * textChunk.textAdvanceScale;
+            // A synthetic space spans the gap preceding this glyph.
+            if (glyphEdges.length < 2 * textChunk.str.length) {
+              glyphEdges.push(glyphEdges.at(-1) ?? 0, start);
+            }
+            glyphEdges.push(start, end);
+          }
         }
         if (!intersector) {
           textChunk.str.push(glyphUnicode);
