@@ -9,7 +9,7 @@ import { downloadAndUnzipVSCode } from "@vscode/test-electron";
 import { chromium } from "playwright-core";
 
 const root = resolve(import.meta.dirname, "../..");
-const output = join(root, "tmp", "reader-performance");
+const workDir = join(root, "tmp", "reader-performance");
 const searchOnly = process.argv.includes("--search");
 const comparePreviews = process.argv[2] === "--compare-preview";
 if (comparePreviews && !process.argv[3]) throw new Error("--compare-preview requires a previous assets directory or citationPreview.js");
@@ -23,8 +23,8 @@ const previewVariants = comparePreviews && {
 const comparisonOrder = ["before", "after", "after", "before"];
 const samples = {
     paper: resolve(process.argv.slice(comparePreviews ? 4 : 2).find(arg => arg !== "--search") ?? join(root, "manual-tests/main-v5.pdf")),
-    text: join(output, "long-text.pdf"),
-    scan: join(output, "image-only.pdf")
+    text: join(workDir, "long-text.pdf"),
+    scan: join(workDir, "image-only.pdf")
 };
 const mib = bytes => Number((bytes / (1024 * 1024)).toFixed(1));
 const report = {
@@ -353,17 +353,18 @@ async function previewCycles(workbench, frame, pid, measureIdle = false) {
     return result;
 }
 
-await mkdir(output, { recursive: true });
+await mkdir(workDir, { recursive: true });
 for (const [name, path] of Object.entries(samples)) {
     const bytes = await readFile(path);
     report.inputs[name] = { file: basename(path), bytes: bytes.length,
         sha256: createHash("sha256").update(bytes).digest("hex"), trials: [] };
 }
 const exe = process.env.VSCODE_EXECUTABLE || await downloadAndUnzipVSCode({ version: "1.134.0", cachePath: join(root, ".vscode-test") });
-const resultPath = join(output, comparePreviews ? "preview-comparison.json" : searchOnly ? "search-results.json" : "results.json");
+const resultPath = join(root, "benchmark", comparePreviews ? "preview-comparison.json" : searchOnly ? "search-results.json" : "results.json");
+await mkdir(dirname(resultPath), { recursive: true });
 for (const name of comparePreviews ? ["text", "scan", "paper"] : Object.keys(samples)) {
     const path = samples[name];
-    const session = await mkdtemp(join(output, "session-"));
+    const session = await mkdtemp(join(workDir, "session-"));
     const workspace = join(session, "workspace"), profile = join(session, "profile");
     let child, browser;
     try {
@@ -466,7 +467,7 @@ for (const name of comparePreviews ? ["text", "scan", "paper"] : Object.keys(sam
             await Promise.race([stopped, delay(3000)]);
         }
         const resolved = await realpath(session);
-        if (dirname(resolved) === await realpath(output) && basename(resolved).startsWith("session-")) {
+        if (dirname(resolved) === await realpath(workDir) && basename(resolved).startsWith("session-")) {
             await rm(resolved, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
         }
     }

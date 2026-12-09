@@ -10,15 +10,21 @@ npm run test:viewer
 npm run test:extension
 ```
 
-The tests remain independent from the normal build and VSIX prepublish path. `test:viewer` launches the bundled PDF.js viewer in a local Chromium-based browser; set `PLAYWRIGHT_BROWSER_EXECUTABLE` if the browser is outside its standard location. `test:extension` launches an isolated VS Code 1.134.0 extension host by default. Set `VSCODE_EXECUTABLE` to a local VS Code executable to run the same checks against another version.
+Run these tests independently of the normal build and VSIX prepublish path. `test:viewer` opens the bundled PDF.js viewer in Microsoft Edge by default. To use another Chromium browser, set `PLAYWRIGHT_BROWSER_EXECUTABLE` to its executable. `test:extension` launches an isolated VS Code 1.134.0 extension host by default. Set `VSCODE_EXECUTABLE` to a local VS Code executable to run the same checks against another version.
 
 The extension-host runner pins its VS Code version in `test/extensionHost/run.mjs` and reuses the downloaded installation in `.vscode-test/`. Each run creates separate user-data and extensions directories under `.vscode-test/runs/run-*`, with AI features, Claude/Codex providers, automatic updates, and telemetry disabled. Before removing successful run data, the runner checks for agent SDK download attempts and cached SDK files; either makes the run fail.
 
 The most recent failed run is retained at `.vscode-test/runs/last-failed/`, including its settings and logs. A later failure replaces it; successful runs leave it available for diagnosis. Forced termination can leave a `run-*` directory behind. After the corresponding test instance has exited, obsolete run directories and older VS Code installations can be removed. Keep the installation matching the runner's pinned version to avoid downloading it again. These settings and cleanup rules apply to `npm run test:extension`, not the F5 development host.
 
-Press <kbd>F5</kbd> in VS Code to open the manual fixtures with `customEditorDiffs` and the built-in SyncTeX bridge enabled. Trust the workspace if prompted, then open `synctex/fixture.tex` in that Extension Development Host to test forward and inverse search.
+## Manual checks
+
+From the extension repository, press <kbd>F5</kbd> with **Run Extension** selected. It opens the local `manual-tests/` workspace with `customEditorDiffs` and the built-in SyncTeX bridge enabled. To check forward and inverse search, trust the workspace and compile `synctex/fixture.tex` with SyncTeX data.
+
+The manual fixtures live in a separate local Git repository. On a fresh checkout, open [viewer-smoke.pdf](../test/fixtures/viewer-smoke.pdf) in the Extension Development Host for reading checks. For a Source Control comparison, open a Git folder there with a modified, tracked PDF.
 
 To check citation hover after an editor switch, open a linked PDF in the built-in **PDF Preview** and choose **Reopen Editor With… → Academic PDF Viewer**. Without clicking the page, try both hovering over a citation before pressing Ctrl and holding Ctrl before moving onto it. Release Ctrl over the citation to dismiss the preview, then repeat and move into the excerpt before releasing Ctrl to select and copy text.
+
+With the PDF still open, set `academicPdfViewer.linkPreview.trigger` to `hover`. Pause over a citation, press Esc to dismiss the preview, then leave and re-enter the link to reopen it. Switch to `shift` and verify that holding Shift over the same link opens the preview.
 
 ## Build and release
 
@@ -50,14 +56,16 @@ The official release URL, archive digest and asset exclusions are recorded in [`
 
 After verifying the archive, the updater applies the [reader patch](../scripts/pdfjs-reader.patch) to the staged distribution with Git. The patch preserves PDF.js text normalization and matching, and changes when pages are searched. Rendered text runs carry horizontal glyph bounds for mouse selection and search highlights when their glyphs map directly to left-to-right text. The full-document search stream only extracts text. The patch also leaves Ctrl+G and Cmd+G to VS Code so jumping to a page cannot advance the search. During idle cleanup, PDF.js retains the font faces listed by mounted selection layers. Closing the document releases those faces. An incompatible patch stops the update before replacing the installed viewer. `pdfjs:verify` checks the patch offline. Git is a development dependency for these two commands.
 
-## Remote PDF performance
+## Reader performance
 
-The [desktop reader baseline](reader-performance.md) covers local files, cross-page jumps and repeated link previews.
+The [desktop benchmarks](reader-performance.md#reproduce) cover opening local PDFs, cross-page jumps, search and repeated link previews. Reports go in the Git-ignored `benchmark/` directory. Generated PDFs and temporary VS Code profiles go in `tmp/reader-performance/`.
+
+### Remote PDF performance
 
 The ordinary reader opens remote disk PDFs of at least 1 MiB using byte ranges. The webview starts with a 64 KiB prefix. The remote extension host serves requests for the open file in binary messages of up to 512 KiB, with up to four reads in flight. Search can read ahead within one 512 KiB window. The local reader, virtual file systems and PDF diffs use the buffered path.
 
 Use VS Code 1.134 or later and a real Remote SSH workspace for manual acceptance. Compare first visible page, bytes sent before it renders, jump latency, search, and memory against the previous build on the same connection. The Webview Performance panel shows `Academic PDF Viewer: first page` from the start of processing a document load through its first render. Viewer and extension host errors are logged in their respective developer consoles. Try `main.pdf` and a large image-heavy PDF. Verify that reloading after a rebuild preserves the view and rapid reloads cancel superseded reads. The independent viewer suite exercises partial loading, read-only form values and replacement of a stalled load.
 
-See [AGENTS.md](https://github.com/VeriTas-arch/academic-pdf-viewer/blob/main/AGENTS.md) for repository boundaries, the verification matrix, and PDF.js update requirements.
+See [AGENTS.md](../AGENTS.md) for repository boundaries, the verification matrix, and PDF.js update requirements.
 
-[Back to README](https://github.com/VeriTas-arch/academic-pdf-viewer/blob/main/README.md)
+[Back to README](../README.md)

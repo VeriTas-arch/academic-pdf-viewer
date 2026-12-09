@@ -12,7 +12,7 @@ The Windows desktop comparison used the same PDF hashes, VS Code build and viewp
 | Paste the section heading into the indexed file, through visible highlight | 278 ms | 16 ms |
 | Progress notifications for the 10,132 matches of `population` | 400 | 1 |
 
-The selected page, selected occurrence and final totals agreed in every trial. For `model` the paper had 115 matches and the image-only scan had zero. The three optimized first highlights on the paper took 914, 137 and 130 ms. Full-document completion in the separate desktop runs took 521 / 503 ms on the paper and 2,020 / 897 ms on the text file. A jump to the next match still needs the destination text layer to render. [Per-trial search and preview measurements](reader-search-preview-performance.json)
+The selected page, selected occurrence and final totals agreed in every trial. For `model` the paper had 115 matches and the image-only scan had zero. The three optimized first highlights on the paper took 914, 137 and 130 ms. Full-document completion in the separate desktop runs took 521 / 503 ms on the paper and 2,020 / 897 ms on the text file. A jump to the next match still needs the destination text layer to render. [Reproduce the measurements](#reproduce).
 
 An additional comparison interleaved the upstream controller and the two extraction strategies in a single Edge process, using four fresh tabs per mode and document. Full-text completion on the paper took 458.5 ms upstream, 489.5 ms with one current-page-first read and 590.5 ms with two. On the 400-page file the corresponding times were 926.5, 992.5 and 868.5 ms. The 128-page cutoff is a heuristic between these workloads.
 
@@ -32,7 +32,7 @@ The twenty cached scan PNGs occupied 28.3 MiB. The previous cache held eight tot
 
 The paper revisits took 48 / 50 ms. The text file cycled through twenty targets beyond its text-page cache allowance, with sixty encodes in both builds. Its revisit medians were 99 / 182.5 ms and ordinary page jumps in the same runs were 108 / 228 ms. These separate process runs also varied on the initial jump workload, before using the preview cache.
 
-The Windows samples measure private bytes in the GPU process. Dedicated video memory and GPU utilization were outside this measurement. [Per-cycle timings and memory](reader-search-preview-performance.json)
+The Windows samples measure private bytes in the GPU process. Dedicated video memory and GPU utilization were outside this measurement.
 
 ## Repeated text-page previews
 
@@ -82,7 +82,7 @@ A same-window comparison alternated the native scheduling and a same-turn reques
 
 The reader only requests earlier rendering for a jump of at least two pages to a target that has yet to draw. When several jumps occur in the same turn, only the final destination can start the queue. PDF.js still chooses the visible page and its rendering resolution.
 
-The full before/after runs used the same three input hashes, viewport and jump sequences. Wall times varied substantially between fresh VS Code processes. The interleaved paper run above gives a closer comparison of the scheduling change. [Raw measurements](reader-performance-comparison.json)
+The full before/after runs used the same three input hashes, viewport and jump sequences. Wall times varied substantially between fresh VS Code processes. The interleaved paper run above gives a closer comparison of the scheduling change.
 
 | Input | Median jump before / after | Median wait to start drawing before / after |
 | --- | ---: | ---: |
@@ -102,7 +102,7 @@ To isolate JPEG decoding, a diagnostic run reloaded each scan with PDF.js's `isI
 
 ## Windows baseline on 2026-11-27
 
-Both runs used VS Code 1.134.0, PDF.js 6.5.438 and Node.js 24.19.0 on Windows build 26300 with a Core i7-1360P. The PDF webview measured 792 × 786 CSS pixels at device pixel ratio 1. The generated samples used ReportLab 4.4.9 and Poppler 26.11.0. The [raw measurements](reader-performance-baseline.json) include input hashes and every observation.
+Both runs used VS Code 1.134.0, PDF.js 6.5.438 and Node.js 24.19.0 on Windows build 26300 with a Core i7-1360P. The PDF webview measured 792 × 786 CSS pixels at device pixel ratio 1. The generated samples used ReportLab 4.4.9 and Poppler 26.11.0.
 
 Each timing cell gives the verification run and final run medians, in that order. Each run includes three opens and fifteen jumps per input. A bibliography line-wrap fix landed between the runs. The timing measurements finish before the preview phase begins.
 
@@ -126,7 +126,7 @@ The paper's twenty links reached three destination pages. Each generated index r
 
 ## Reproduce
 
-From the repository root, use Node.js 24, Python with ReportLab, and Poppler's `pdftoppm` on PATH.
+From the repository root, use Node.js 24, Python with ReportLab, and Poppler's `pdftoppm` on PATH. Each run writes its JSON report to the Git-ignored `benchmark/` directory. Generated PDFs and temporary VS Code profiles use `tmp/reader-performance/`.
 
 ```sh
 npm run compile
@@ -136,16 +136,18 @@ npm run bench:reader -- --search "path/to/paper.pdf"
 npm run bench:reader -- --compare-preview "path/to/previous/assets" "path/to/paper.pdf"
 ```
 
-The paper defaults to `manual-tests/main-v5.pdf` when available. The generator builds a 400-page searchable text document and an 80-page image-only document with one distinct 150-dpi JPEG per page. Both have twenty clickable index entries distributed from page 2 to the last page. To use another installed desktop build, set `VSCODE_EXECUTABLE` to its executable. The default uses VS Code 1.134.0 from the extension test cache and downloads it when needed.
+Omitting the paper path uses the local `manual-tests/main-v5.pdf`. On a fresh checkout, pass your own paper. To measure all paper workloads, choose one with internal links on its first six pages and searchable occurrences of `model` and `network`. Use the same input files across runs when comparing timings.
 
-For a preview comparison, supply a previous build's `assets` directory containing `academic` and `shared`. Each variant uses its own compiled webview modules and styles with the current extension host and bundled PDF.js. You can also pass a single compatible `citationPreview.js` to measure an entry-script change in isolation. For each PDF the runner opens four fresh tabs in one desktop window in the order before, after, after, before and verifies which variant loaded. It writes the comparison scope, per-visit timings, image surfaces, process memory, input hashes and entry-script hashes to `tmp/reader-performance/preview-comparison.json`.
+The generator builds a 400-page searchable text document and an 80-page image-only document with one distinct 150-dpi JPEG per page. Both have twenty clickable index entries distributed from page 2 to the last page. To use another installed desktop build, set `VSCODE_EXECUTABLE` to its executable. The default uses VS Code 1.134.0 from the extension test cache and downloads it when needed.
+
+For a preview comparison, supply a previous build's `assets` directory containing `academic` and `shared`. Each variant uses its own compiled webview modules and styles with the current extension host and bundled PDF.js. You can also pass a single compatible `citationPreview.js` to measure an entry-script change in isolation. For each PDF the runner opens four fresh tabs in one desktop window in the order before, after, after, before and verifies which variant loaded. It writes the comparison scope, per-visit timings, image surfaces, process memory, input hashes and entry-script hashes to `benchmark/preview-comparison.json`.
 
 ## Measurements
 
-- **Search** starts at 85% of the document and times finding the first match, showing its text-layer highlight and matching every page. Each fresh reader then changes the query, advances to the next match and pastes the first query. The runner checks an image-only file for the no-results case and records the result page, index, final total and number of progress notifications. Each input has three trials in `tmp/reader-performance/search-results.json`.
+- **Search** starts at 85% of the document and times finding the first match, showing its text-layer highlight and matching every page. Each fresh reader then changes the query, advances to the next match and pastes the first query. The runner checks an image-only file for the no-results case and records the result page, index, final total and number of progress notifications. Each input has three trials in `benchmark/search-results.json`.
 - **Open** measures the time from pressing Enter on the selected Quick Open result to PDF.js finishing the first page canvas. It includes creating the webview and the local extension host reading and sending the PDF. The runner also records the interval from the webview receiving the load to the same render event.
 - **Jump** measures assigning the viewer's page number through the next animation frame after the target canvas has finished rendering in view. Each trial jumps to 85%, 20%, 70%, 35% and 100% of the document, in that order. For a newly drawn page the runner also records the wait for PDF.js's target-page `pagerender`, the time until `pagerendered`, and the remaining time until the measured frame. A previously rendered destination has only an end-to-end time.
 - **Repeated previews** inspect the first six pages for internal links and use the first with twenty links, or the page with the most links. The runner opens up to twenty in PDF order, three times. It validates each destination page, waits for encoding or a cached image, releases Control and samples memory with the popup closed after 1.5 seconds idle. It records the isolated VS Code process tree's private bytes on Windows or summed RSS on macOS/Linux, the webview JS heap when available, and live PNG object URLs with their compressed size.
 - **Page image memory** estimates decoded images attached to PDF.js page views, including the subset outside the viewer's page buffer. The runner uses four bytes per pixel for bitmap-backed images and the byte length for raw arrays. These numbers describe reachable image content. They cannot be added to the separately measured process private bytes. On Windows the samples also group private bytes by Electron process type, including the GPU process.
 
-Each input gets its own VS Code process and temporary profile. A small separate PDF warms the extension, then the input opens three times under different filenames, with a fresh editor and normal OS file caching. The memory exercise runs on the third open. The runner samples the process tree 1.5 seconds after closing the warm-up tab and at 1.5 and 30 seconds after the last document closes. The full per-trial data, input hashes, viewport, DPI and machine details are written to `tmp/reader-performance/results.json`. Compare runs on the same machine and build with the same input files.
+Each input gets its own VS Code process and temporary profile. A small separate PDF warms the extension, then the input opens three times under different filenames, with a fresh editor and normal OS file caching. The memory exercise runs on the third open. The runner samples the process tree 1.5 seconds after closing the warm-up tab and at 1.5 and 30 seconds after the last document closes. The full per-trial data, input hashes, viewport, DPI and machine details are written to `benchmark/results.json`. Compare runs on the same machine and build with the same input files.

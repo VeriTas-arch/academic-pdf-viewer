@@ -13,6 +13,15 @@ test('copy settings accept only the two supported modes', () => {
     assert(!accepts('unknown'));
 });
 
+test('link preview configuration accepts known triggers and older messages without a trigger', () => {
+    const message = { type: 'linkPreview.configure', enabled: true, resolutionScale: 1 };
+    assert(isExtensionToWebviewMessage(message));
+    for (const trigger of ['ctrl', 'hover', 'alt', 'shift', 'meta']) {
+        assert(isExtensionToWebviewMessage({ ...message, trigger }));
+    }
+    assert(!isExtensionToWebviewMessage({ ...message, trigger: 'constructor' }));
+});
+
 test('navigation preferences and buffered document names are validated', () => {
     const prefs = { type: 'navigation.configure', mouseButtonsEnabled: true, mouseButtonMapping: 'standard' };
     assert(isExtensionToWebviewMessage({ ...prefs, defaultAltShortcuts: false }));

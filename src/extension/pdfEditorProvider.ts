@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 
 import {
     DEFAULT_LINK_PREVIEW_RESOLUTION_SCALE,
+    isLinkPreviewTrigger,
     isSidebarView,
     isWebviewToExtensionMessage,
     normalizeLinkPreviewResolutionScale,
@@ -220,6 +221,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                 diffRole,
                 diffLabel: diffRole && describeDiffRevision(document.uri, diffRole),
                 linkPreviewEnabled: linkPreview.enabled,
+                linkPreviewTrigger: linkPreview.trigger,
                 linkPreviewResolutionScale: linkPreview.resolutionScale,
                 defaultAltShortcuts: navigation.defaultAltShortcuts,
                 mouseNavigationEnabled: navigation.mouseButtonsEnabled,
@@ -850,9 +852,11 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
 
     private getLinkPreviewConfiguration(documentUri: vscode.Uri) {
         const config = vscode.workspace.getConfiguration('academicPdfViewer', documentUri);
+        const trigger = config.get('linkPreview.trigger');
         return {
             type: 'linkPreview.configure',
             enabled: config.get<boolean>('linkPreview.enabled', true),
+            trigger: isLinkPreviewTrigger(trigger) ? trigger : 'ctrl',
             resolutionScale: normalizeLinkPreviewResolutionScale(
                 config.get('linkPreview.resolutionScale', DEFAULT_LINK_PREVIEW_RESOLUTION_SCALE)),
         } as const;

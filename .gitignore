@@ -12,6 +12,7 @@ note.md
 # Temporary files
 *.tmp
 tmp/
+/benchmark/
 assets/pdfviewer/.pdfjs-update-*/
 
 # Vendored PDF.js sourcemaps are large and not needed at runtime.

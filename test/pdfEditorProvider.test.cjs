@@ -198,22 +198,28 @@ test('open and restored PDF views receive the current copy mode', async t => {
 
 test('reader options keep document scope and update only affected controls', async t => {
     const f = await fixture(t);
-    f.documentSettings.set('second.pdf', { 'linkPreview.enabled': false, 'linkPreview.resolutionScale': 9, 'tex.synctex': 'off' });
+    f.documentSettings.set('second.pdf', {
+        'linkPreview.enabled': false, 'linkPreview.trigger': 'hover', 'linkPreview.resolutionScale': 9, 'tex.synctex': 'off',
+    });
     f.settings['navigation.mouseButtonMapping'] = 'swapped';
     const second = await f.open('second.pdf');
     const initial = JSON.parse(second.panel.webview.html);
     assert.equal(initial.linkPreviewResolutionScale, 4);
     assert.equal(initial.linkPreviewEnabled, false);
+    assert.equal(initial.linkPreviewTrigger, 'hover');
     assert.equal(initial.syncTexMode, 'off');
     assert.equal(initial.mouseButtonMapping, 'swapped');
     f.changed('linkPreview.enabled', 'tex.synctex', 'navigation.mouseButtonMapping');
-    const expected = (enabled, resolutionScale, mode) => [
-        { type: 'linkPreview.configure', enabled, resolutionScale },
+    const expected = (enabled, trigger, resolutionScale, mode) => [
+        { type: 'linkPreview.configure', enabled, trigger, resolutionScale },
         { type: 'navigation.configure', defaultAltShortcuts: true, mouseButtonsEnabled: true, mouseButtonMapping: 'swapped' },
         { type: 'synctex.configure', mode },
     ];
-    assert.deepEqual(f.first.messages, expected(true, 0, 'doubleclick'));
-    assert.deepEqual(second.messages, expected(false, 4, 'off'));
+    assert.deepEqual(f.first.messages, expected(true, 'ctrl', 0, 'doubleclick'));
+    assert.deepEqual(second.messages, expected(false, 'hover', 4, 'off'));
+    f.settings['linkPreview.trigger'] = 'shift';
+    f.changed('linkPreview.trigger');
+    assert.deepEqual(f.first.messages.at(-1), { type: 'linkPreview.configure', enabled: true, trigger: 'shift', resolutionScale: 0 });
     second.messages.length = 0;
     f.changed('tex.bridge.enabled');
     assert.deepEqual(second.messages, []);

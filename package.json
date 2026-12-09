@@ -2,7 +2,7 @@
     "name": "academic-pdf-viewer",
     "displayName": "Academic PDF Viewer",
     "description": "A VS Code PDF reader for academic papers.",
-    "version": "1.6.0",
+    "version": "1.6.1",
     "icon": "image/icon.png",
     "publisher": "ovolab-veritas",
     "repository": {
@@ -181,7 +181,21 @@
                     "type": "boolean",
                     "default": true,
                     "scope": "window",
-                    "description": "Show a destination preview when holding Control and hovering over internal PDF links."
+                    "description": "Show destination previews for internal PDF links."
+                },
+                "academicPdfViewer.linkPreview.trigger": {
+                    "type": "string",
+                    "enum": ["ctrl", "hover", "alt", "shift", "meta"],
+                    "enumDescriptions": [
+                        "Hold Ctrl over a link.",
+                        "Preview a link when you hover over it or focus it with the keyboard.",
+                        "Hold Alt (Option on macOS) over a link.",
+                        "Hold Shift over a link.",
+                        "Hold Meta (Command on macOS) over a link."
+                    ],
+                    "default": "ctrl",
+                    "scope": "window",
+                    "description": "Choose how to preview a hovered or keyboard-focused PDF link."
                 },
                 "academicPdfViewer.linkPreview.resolutionScale": {
                     "type": "number",
@@ -446,9 +460,14 @@
         "@types/vscode": "1.134.0",
         "@vscode/test-electron": "^3.1.0",
         "@vscode/vsce": "4.1.1",
-        "eslint": "^10.15.0",
-        "playwright-core": "^1.65.1",
+        "eslint": "^10.16.0",
+        "playwright-core": "^1.65.2",
         "typescript": "^6.0.3",
-        "typescript-eslint": "^8.73.0"
+        "typescript-eslint": "^8.75.0"
+    },
+    "overrides": {
+        "@vscode/vsce@4.1.1": {
+            "minimatch": "^11.0.12"
+        }
     }
 }

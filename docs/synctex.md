@@ -13,7 +13,7 @@ With the bridge enabled:
 - Run **TeX: SyncTeX Forward Search** from the `.tex` editor title bar, editor context menu, or Command Palette. No default keybinding is claimed; bind this command in VS Code's Keyboard Shortcuts editor if desired.
 - Double-click the PDF for inverse search when `academicPdfViewer.tex.synctex` is `doubleclick`, or use the page context menu when it is `rightclick`.
 
-The bridge supports local `file:` documents only, invokes the configured executable without a shell, and does not run in an untrusted workspace. The configured executable must be able to locate and parse a matching `.synctex` or `.synctex.gz` sidecar.
+Compile with SyncTeX enabled so the executable can find a matching `.synctex` or `.synctex.gz` file. For example, `pdflatex -synctex=1 paper.tex` produces `paper.pdf` and `paper.synctex.gz`. The bridge runs the configured executable directly for local `file:` documents in trusted workspaces. If a jump fails, check **Academic PDF Viewer SyncTeX** in VS Code's Output panel.
 
 Forward-search precision is limited by the SyncTeX producer. MiKTeX can return the same PDF point and enclosing box for different columns on one source line; in that case, the viewer intentionally highlights the complete returned line box. For inverse search, the bridge uses an unambiguous PDF text hint to recover the source column when SyncTeX reports `Column:-1`, and otherwise selects the resolved source line.
 
@@ -65,9 +65,12 @@ const subscription = api.tex.onDidRequestInverseSyncTex((request: SyncTexInverse
 context.subscriptions.push(subscription);
 ```
 
-For forward synchronization, call the API method or execute the registered command:
+For forward synchronization, open the target PDF in Academic PDF Viewer, then send the position returned by SyncTeX.
 
 ```ts
+await vscode.commands.executeCommand(
+    'vscode.openWith', pdfUri, 'academicPdfViewer.pdf', vscode.ViewColumn.Beside,
+);
 const request: SyncTexForwardRequest = {
     type: 'synctex.forward',
     pdfUri: pdfUri.toString(),
@@ -77,8 +80,12 @@ const request: SyncTexForwardRequest = {
 };
 
 const accepted = api.tex.synctexForward(request);
-// Alternative for integrations that do not use the exported API:
-const commandAccepted = await vscode.commands.executeCommand<boolean>(
+```
+
+To send the request through the registered command, replace the last line with the following call.
+
+```ts
+const accepted = await vscode.commands.executeCommand<boolean>(
     'academicPdfViewer.tex.synctexForward',
     request,
 );
@@ -98,4 +105,4 @@ that text. Integrations may pass those fields to SyncTeX's content hint and use
 them to recover a source column when the SyncTeX producer reports `Column:-1`;
 the fields are absent when no reliable text-layer hit is available.
 
-[Back to README](https://github.com/VeriTas-arch/academic-pdf-viewer/blob/main/README.md#advanced)
+[Reader settings](./user-guide.md#settings) · [Back to README](../README.md)

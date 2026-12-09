@@ -593,8 +593,10 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         });
         assert.deepEqual(dragAfterRelease, [true, false]);
         for (const enabled of [true, false]) {
+            await reader.evaluate(enabled => window.dispatchEvent(new MessageEvent("message", {
+                data: { type: "linkPreview.configure", enabled, trigger: "hover", resolutionScale: 1 },
+            })), enabled);
             if (!enabled) {
-                await reader.evaluate(() => window.postMessage({ type: "linkPreview.configure", enabled: false, resolutionScale: 1 }, "*"));
                 await link.waitFor({ state: "detached" });
             }
             let expected;
@@ -603,6 +605,10 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
                 await reader.mouse.move(from, y);
                 await reader.mouse.down();
                 await reader.mouse.move(to, y, { steps: 10 });
+                if (enabled && to === x) {
+                    await reader.waitForTimeout(300); // Dwell over the link while still selecting text.
+                    assert.equal(await reader.locator(".academic-citation-popup.is-open").count(), 0);
+                }
                 await reader.mouse.up();
                 const text = await reader.evaluate(() => getSelection().toString());
                 assert(text.length > 2 && text.length < 25 && text.includes("2"), JSON.stringify(text));
@@ -1253,6 +1259,73 @@ test("bundled PDF.js viewer preserves extension behavior", { timeout: 60_000 }, 
         await page.keyboard.up("Control");
         await native.press("Enter");
         await page.waitForFunction(() => PDFViewerApplication.pdfViewer.currentPageNumber === 2);
+    });
+
+    await t.test("switches open readers between hover and modifier previews", async t => {
+        const reader = await browser.newPage();
+        reader.setDefaultTimeout(4000);
+        t.after(() => reader.close());
+        await openTestPdf(reader, origin, "preview-triggers");
+        const link = reader.locator(".academic-citation-link").first();
+        const popup = reader.locator(".academic-citation-popup.is-open");
+        const configure = trigger => reader.evaluate(trigger => window.dispatchEvent(new MessageEvent("message", {
+            data: { type: "linkPreview.configure", enabled: true, trigger, resolutionScale: 1 },
+        })), trigger);
+
+        await link.hover();
+        await configure("hover");
+        await waitForPreview(reader);
+        await reader.keyboard.press("Escape");
+        await link.hover({ position: { x: 2, y: 2 } });
+        await reader.waitForTimeout(300);
+        assert.equal(await popup.count(), 0);
+        await reader.mouse.move(4, 4);
+        await link.hover();
+        await waitForPreview(reader);
+        await popup.getByRole("button", { name: "Copy excerpt" }).click();
+        await popup.getByRole("button", { name: "Copied", exact: true }).waitFor();
+
+        await reader.evaluate(() => {
+            window.forwardedAltReleases = 0;
+            window.addEventListener("keyup", event => {
+                if (event.key === "Alt") window.forwardedAltReleases++;
+            });
+        });
+        for (const [trigger, key] of [["alt", "Alt"], ["shift", "Shift"], ["meta", "Meta"]]) {
+            await configure(trigger);
+            await popup.waitFor({ state: "hidden" });
+            await link.hover();
+            await reader.keyboard.down("Control");
+            await reader.waitForTimeout(300);
+            assert.equal(await popup.count(), 0);
+            await reader.keyboard.up("Control");
+            // Use both input orders to exercise the keyboard and pointer modifier paths.
+            if (trigger === "shift") await reader.mouse.move(4, 4);
+            await reader.keyboard.down(key);
+            if (trigger === "shift") await link.hover();
+            await waitForPreview(reader);
+            if (key === "Alt") {
+                await reader.mouse.move(4, 4);
+                await popup.waitFor({ state: "hidden" });
+            }
+            await reader.keyboard.up(key);
+            await popup.waitFor({ state: "hidden" });
+            if (key === "Alt") {
+                assert.equal(await reader.evaluate(() => window.forwardedAltReleases), 0);
+                await reader.keyboard.press("Alt"); // A separate tap away from a link still belongs to VS Code.
+                assert.equal(await reader.evaluate(() => window.forwardedAltReleases), 1);
+            }
+        }
+
+        await reader.mouse.move(4, 4);
+        await configure("hover");
+        await reader.locator("#viewerContainer").focus();
+        await reader.keyboard.press("Tab");
+        const native = reader.locator('.page[data-page-number="1"] .linkAnnotation[data-internal-link] a').first();
+        await native.focus();
+        await waitForPreview(reader);
+        await native.press("Enter");
+        await reader.waitForFunction(() => PDFViewerApplication.pdfViewer.currentPageNumber === 2);
     });
 
     await t.test("page renders preserve a hovered citation and pointer movement recovers a missed Control release", async t => {

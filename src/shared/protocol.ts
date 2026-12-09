@@ -74,6 +74,7 @@ export type ExtensionToWebviewMessage =
     | {
         type: 'linkPreview.configure';
         enabled: boolean;
+        trigger?: LinkPreviewTrigger;
         resolutionScale: number;
     };
 
@@ -104,6 +105,13 @@ export function sanitizePdfDiffChanges(changes: readonly PdfDiffChange[]): PdfDi
 export type DiffNavigationDirection = 'next' | 'previous';
 export type DiffRole = 'original' | 'modified';
 
+export const linkPreviewModifiers = { ctrl: 'Control', hover: null, alt: 'Alt', shift: 'Shift', meta: 'Meta' } as const;
+export type LinkPreviewTrigger = keyof typeof linkPreviewModifiers;
+
+export function isLinkPreviewTrigger(value: unknown): value is LinkPreviewTrigger {
+    return typeof value === 'string' && Object.hasOwn(linkPreviewModifiers, value);
+}
+
 export const DEFAULT_LINK_PREVIEW_RESOLUTION_SCALE = 0;
 export const MIN_LINK_PREVIEW_RESOLUTION_SCALE = 1;
 export const MAX_LINK_PREVIEW_RESOLUTION_SCALE = 4;
@@ -130,6 +138,7 @@ export interface ReaderOptions {
     diffRole?: DiffRole;
     diffLabel?: string;
     linkPreviewEnabled: boolean;
+    linkPreviewTrigger: LinkPreviewTrigger;
     linkPreviewResolutionScale: number;
     defaultAltShortcuts: boolean;
     mouseNavigationEnabled: boolean;
@@ -276,6 +285,7 @@ export function isExtensionToWebviewMessage(value: unknown): value is ExtensionT
             return isDiffNavigationResult(value);
         case 'linkPreview.configure':
             return typeof value.enabled === 'boolean'
+                && (value.trigger === undefined || isLinkPreviewTrigger(value.trigger))
                 && isFiniteNumber(value.resolutionScale);
         default:
             return false;

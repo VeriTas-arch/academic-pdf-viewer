@@ -12,6 +12,10 @@ export function sanitizePdfDiffChanges(changes) {
         })),
     }));
 }
+export const linkPreviewModifiers = { ctrl: 'Control', hover: null, alt: 'Alt', shift: 'Shift', meta: 'Meta' };
+export function isLinkPreviewTrigger(value) {
+    return typeof value === 'string' && Object.hasOwn(linkPreviewModifiers, value);
+}
 export const DEFAULT_LINK_PREVIEW_RESOLUTION_SCALE = 0;
 export const MIN_LINK_PREVIEW_RESOLUTION_SCALE = 1;
 export const MAX_LINK_PREVIEW_RESOLUTION_SCALE = 4;
@@ -95,6 +99,7 @@ export function isExtensionToWebviewMessage(value) {
             return isDiffNavigationResult(value);
         case 'linkPreview.configure':
             return typeof value.enabled === 'boolean'
+                && (value.trigger === undefined || isLinkPreviewTrigger(value.trigger))
                 && isFiniteNumber(value.resolutionScale);
         default:
             return false;

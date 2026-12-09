@@ -1,5 +1,5 @@
 /// <reference path="./globals.d.ts" />
-import { normalizeLinkPreviewResolutionScale } from "../shared/protocol.js";
+import { linkPreviewModifiers, normalizeLinkPreviewResolutionScale } from "../shared/protocol.js";
 import { subscribe } from "./extensionMessages.js";
 import { CitationPreviewImageCache } from "./citationPreviewImageCache.mjs";
 import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocument.mjs";
@@ -58,7 +58,9 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
         _activeRenderTask = null;
         _enabled;
         _resolutionScale;
-        _controlPressed = false;
+        _modifierKey;
+        _triggerActive = false;
+        _usedAltForPreview = false;
         _hoveredPreview = null;
         _pointerPosition = null;
         _refreshTimer = new PreviewTimer();
@@ -76,6 +78,7 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
             this._caption.append(this._excerpt, this._copyButton);
             this._popup = this._createPopup();
             this._enabled = config.linkPreviewEnabled !== false;
+            this._modifierKey = linkPreviewModifiers[config.linkPreviewTrigger ?? "ctrl"];
             this._resolutionScale = normalizeLinkPreviewResolutionScale(config.linkPreviewResolutionScale);
         }
         initialize() {
@@ -87,7 +90,7 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
             };
             const resetHover = () => {
                 this._pointerPosition = null;
-                this._releaseControl();
+                this._deactivateTrigger();
             };
             const observer = new ResizeObserver(refresh);
             observer.observe(this._popup);
@@ -162,18 +165,27 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
             });
             subscribe(message => {
                 if (message.type === "linkPreview.configure") {
-                    this._configure(message.enabled, message.resolutionScale);
+                    this._configure(message);
                 }
             });
             window.addEventListener("keydown", event => {
-                if (event.key === "Escape" && this._popup.classList.contains("is-open")) {
-                    this._releaseControl();
+                if (event.key === "Alt" && !event.repeat) {
+                    this._usedAltForPreview = false;
+                }
+                if (event.key === "Escape" && this._hoveredPreview) {
+                    if (this._modifierKey === null) {
+                        // Keep the hover target until the pointer leaves the dismissed link.
+                        this._hidePopup();
+                    }
+                    else {
+                        this._deactivateTrigger();
+                    }
                     return;
                 }
-                if (event.key !== "Control" || event.repeat) {
+                if (!this._enabled || event.key !== this._modifierKey || event.repeat) {
                     return;
                 }
-                this._controlPressed = true;
+                this._triggerActive = true;
                 if (this._popup.matches(":hover") || this._hasExcerptSelection()) {
                     return;
                 }
@@ -183,9 +195,12 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
             document.addEventListener("focusin", event => {
                 if (event.target instanceof HTMLAnchorElement && event.target.matches(":focus-visible")) {
                     this._pointerPosition = null;
+                    if (this._enabled && this._modifierKey === null) {
+                        this._triggerActive = true;
+                    }
                 }
-                if (this._controlPressed && this._useFocusedLink()) {
-                    this._openHoveredPreview(true);
+                if (this._triggerActive && this._useFocusedLink()) {
+                    this._openHoveredPreview(this._modifierKey !== null);
                 }
             });
             document.addEventListener("focusout", event => {
@@ -194,29 +209,43 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
                 }
             });
             window.addEventListener("keyup", event => {
-                if (event.key === "Control") {
-                    this._releaseControl(true);
+                if (event.key === "Alt" && this._usedAltForPreview) {
+                    // A standalone Alt release would move focus to the VS Code menu.
+                    this._usedAltForPreview = false;
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+                if (event.key === this._modifierKey) {
+                    this._deactivateTrigger(true);
                 }
             }, true);
             window.addEventListener("blur", resetHover);
+            this._app.pdfViewer.container.addEventListener("scroll", () => {
+                if (this._modifierKey === null && this._triggerActive && this._pointerPosition) {
+                    this._deactivateTrigger();
+                }
+            }, { passive: true });
             window.addEventListener("pointermove", event => {
                 this._pointerPosition = { x: event.clientX, y: event.clientY };
-                if (!event.ctrlKey) {
-                    if (this._controlPressed) {
-                        this._releaseControl(true);
+                if (!this._enabled || event.pointerType === "touch") {
+                    return;
+                }
+                if (this._modifierKey && !event.getModifierState(this._modifierKey)) {
+                    if (this._triggerActive) {
+                        this._deactivateTrigger(true);
                     }
                     return;
                 }
-                this._controlPressed = true;
-                if (event.buttons && this._hasExcerptSelection()) {
+                if (event.buttons) {
                     return;
                 }
+                this._triggerActive = true;
                 if (this._pendingPointerMoveFrame !== null) {
                     return;
                 }
                 this._pendingPointerMoveFrame = requestAnimationFrame(() => {
                     this._pendingPointerMoveFrame = null;
-                    if (this._controlPressed && this._syncHoveredPreviewAtPointer()) {
+                    if (this._triggerActive && this._syncHoveredPreviewAtPointer()) {
                         this._openHoveredPreview();
                     }
                 });
@@ -229,8 +258,11 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
         }
         _openHoveredPreview(immediate = false) {
             const hovered = this._hoveredPreview;
-            if (!this._enabled || !this._controlPressed || !hovered?.anchor.isConnected) {
+            if (!this._enabled || !this._triggerActive || !hovered?.anchor.isConnected) {
                 return;
+            }
+            if (this._modifierKey === "Alt") {
+                this._usedAltForPreview = true;
             }
             const suppressedForMs = this._suppressHoverUntil - performance.now();
             if (suppressedForMs > 0) {
@@ -242,7 +274,7 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
                 return;
             }
             const open = () => {
-                if (this._controlPressed && this._hoveredPreview === hovered) {
+                if (this._triggerActive && this._hoveredPreview === hovered) {
                     this._showPopup(hovered.anchor, hovered.link);
                 }
             };
@@ -254,8 +286,8 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
                 this._openTimer.schedule(OPEN_DELAY_MS, open);
             }
         }
-        _releaseControl(allowExcerptInteraction = false) {
-            this._controlPressed = false;
+        _deactivateTrigger(allowExcerptInteraction = false) {
+            this._triggerActive = false;
             if (allowExcerptInteraction && (this._popup.matches(":hover") || this._hasExcerptSelection())) {
                 return;
             }
@@ -270,27 +302,32 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
             const selection = document.getSelection();
             return !!selection && !selection.isCollapsed && this._excerpt.contains(selection.anchorNode);
         }
-        _configure(enabled, resolutionScale) {
+        _configure({ enabled, trigger, resolutionScale }) {
+            const modifier = trigger === undefined ? this._modifierKey : linkPreviewModifiers[trigger];
             const normalizedScale = normalizeLinkPreviewResolutionScale(resolutionScale);
             const enabledChanged = this._enabled !== enabled;
             const resolutionChanged = this._resolutionScale !== normalizedScale;
-            if (!enabledChanged && !resolutionChanged) {
+            if (!enabledChanged && !resolutionChanged && modifier === this._modifierKey) {
                 return;
             }
             this._enabled = enabled;
             this._resolutionScale = normalizedScale;
-            this._hoveredPreview = null;
-            this._hidePopup();
+            this._modifierKey = modifier;
+            this._deactivateTrigger();
             if (resolutionChanged || !enabled) {
                 this._imageCache.clear();
             }
-            if (!enabledChanged) {
-                return;
+            if (enabledChanged) {
+                this._scaleRenderTimer.cancel();
+                this._clearAllOverlays();
+                if (enabled) {
+                    this._renderCachedLinkOverlays();
+                }
             }
-            this._scaleRenderTimer.cancel();
-            this._clearAllOverlays();
-            if (enabled) {
-                this._renderCachedLinkOverlays();
+            if (enabled && modifier === null && document.hasFocus()) {
+                this._triggerActive = true;
+                this._syncPreviewTarget();
+                this._openHoveredPreview();
             }
         }
         _scheduleLinkOverlays() {
@@ -351,11 +388,11 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
                 }
                 this._appendOverlay(pageView, annotation);
             }
-            if (this._controlPressed) {
+            if (this._triggerActive) {
                 const previous = this._hoveredPreview;
                 this._syncPreviewTarget();
                 if (this._hoveredPreview !== previous) {
-                    this._openHoveredPreview(true);
+                    this._openHoveredPreview(this._modifierKey !== null);
                 }
             }
         }
@@ -399,11 +436,11 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
             pageOverlay.layer.append(overlay);
         }
         _syncPreviewTarget() {
-            if (this._controlPressed && !this._pointerPosition && this._useFocusedLink()) {
+            if (!this._pointerPosition && this._useFocusedLink()) {
                 return;
             }
             this._syncHoveredPreviewAtPointer();
-            if (this._controlPressed && !this._hoveredPreview) {
+            if (!this._hoveredPreview) {
                 this._useFocusedLink();
             }
         }
@@ -670,13 +707,13 @@ import { CitationPreviewDocument, destinationPoint } from "./citationPreviewDocu
             popup.draggable = false;
             popup.addEventListener("pointerenter", () => this._closeTimer.cancel());
             popup.addEventListener("pointerleave", () => {
-                if (!this._controlPressed) {
+                if (!this._triggerActive) {
                     this._scheduleClose();
                 }
             });
             window.addEventListener("pointerdown", event => {
-                if (popup.classList.contains("is-open") && event.target instanceof Node && !popup.contains(event.target)) {
-                    this._setHoveredPreview(null);
+                if ((this._triggerActive || this._hoveredPreview) && event.target instanceof Node && !popup.contains(event.target)) {
+                    this._deactivateTrigger();
                 }
             }, true);
             popup.addEventListener("dragstart", preventDefaultDrag);

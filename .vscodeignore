@@ -7,6 +7,7 @@ docs/**
 node_modules/**
 dist/**
 tmp/**
+benchmark/**
 ref/**
 test/**
 manual-tests/**

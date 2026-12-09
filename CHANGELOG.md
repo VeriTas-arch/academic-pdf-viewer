@@ -2,6 +2,16 @@
 
 All notable changes to the Academic PDF Viewer extension are documented in this file.
 
+## [1.6.1] - 2026-12-09
+
+### Added
+
+- Choose how to preview internal links with `academicPdfViewer.linkPreview.trigger`. Keep the default Ctrl, hover without a key, or use Alt, Shift, or Meta (Command on macOS). The setting takes effect in open PDF tabs.
+
+### Changed
+
+- The README now links to a [user guide](./docs/user-guide.md) with reader settings, shortcuts, and instructions for installing the Beta and comparing PDF revisions.
+
 ## [1.6.0] - 2026-12-04
 
 ### Added
