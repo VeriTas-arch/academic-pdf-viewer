@@ -55,6 +55,41 @@ Use three numeric version components and a lowercase `v` prefix. Start the Beta 
 
 Each tag points to the source commit used to build its attached VSIX. Stable and Beta packages built together share that commit. Keep published tags tied to their original commits and use a new tag for a subsequent build. When correcting a title, preserve the release notes, assets, channel and current Latest designation.
 
+### Release notes
+
+Write GitHub Release bodies in English. Begin with the channel and minimum VS Code version supported by the attached package, then use these headings in order.
+
+1. **Changes** contains concise bullets describing the version's changes. A Beta also links to the matching stable release for shared reader changes and describes its PDF comparison features. Include earlier unreleased changes when the release ships them, keeping their version context.
+2. **Installation** names the exact attached VSIX and the **Extensions: Install from VSIX...** command. For Beta, include the command to restart VS Code with Proposed API access. Record verified compatibility here when available.
+3. **Links** contains the version-specific changelog, comparison with the previous release in the same channel, and applicable guides or related issues. Pin documentation links to the release tag. Label the Marketplace link as installing the latest stable version.
+
+Use this structure for a stable release.
+
+```markdown
+Stable release for VS Code <minimum> or later.
+
+## Changes
+
+- Describe a user-visible improvement in this version.
+
+## Installation
+
+Install the attached `academic-pdf-viewer-X.Y.Z.vsix` using **Extensions: Install from VSIX...**.
+
+## Links
+
+- [Changelog](https://github.com/VeriTas-arch/academic-pdf-viewer/blob/vX.Y.Z/CHANGELOG.md)
+- [Changes since vA.B.C](https://github.com/VeriTas-arch/academic-pdf-viewer/compare/vA.B.C...vX.Y.Z)
+```
+
+For Beta, use the Beta introduction, tag and asset filename, and include this command after instructing the reader to fully quit VS Code.
+
+```powershell
+code --enable-proposed-api ovolab-veritas.academic-pdf-viewer --new-window .
+```
+
+When updating historical notes, preserve their recorded features, fixes and compatibility evidence. Check installation requirements against the published VSIX. If a release has only source archives, describe that availability. Keep historical context for preview builds that predate the stable/Beta split.
+
 ## PDF.js maintenance
 
 PDF.js maintenance is explicit and separate from ordinary builds:

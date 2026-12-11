@@ -94,6 +94,10 @@ the regenerated assets alongside their source changes.
   tag as the GitHub Release title, with `vX.Y.Z` for stable and
   `vX.Y.Z-beta.N` for Beta. Mark Beta as a pre-release and the newest stable
   version as Latest. Preserve published tags and their source commits.
+- Follow [Release notes](docs/development.md#release-notes) for release bodies.
+  Use **Changes**, **Installation** and **Links** in that order, with
+  version-specific content and installation instructions verified against the
+  published package.
 - Showcase images excluded by `.vscodeignore` must use stable GitHub-hosted URLs
   in `README.md` so they render from the packaged extension page.
 - Keep source, tests, manual fixtures, repository guidance, and local test-host
