@@ -90,6 +90,10 @@ the regenerated assets alongside their source changes.
 - Do not change the extension version, release channel, Preview designation, or
   `CHANGELOG.md` unless the task includes release preparation.
 - Inspect release contents with `npx @vscode/vsce ls --tree` before packaging.
+- Follow [Release naming](docs/development.md#release-naming). Use the exact
+  tag as the GitHub Release title, with `vX.Y.Z` for stable and
+  `vX.Y.Z-beta.N` for Beta. Mark Beta as a pre-release and the newest stable
+  version as Latest. Preserve published tags and their source commits.
 - Showcase images excluded by `.vscodeignore` must use stable GitHub-hosted URLs
   in `README.md` so they render from the packaged extension page.
 - Keep source, tests, manual fixtures, repository guidance, and local test-host

@@ -40,7 +40,20 @@ The command cleans and compiles once, then stages each selected channel and runs
 
 For a new release, update the version in `package.json` and `package-lock.json` together with `CHANGELOG.md`. Run the verification checks and package from that commit. To exercise an actual package in the extension-host suite, extract the VSIX and point the runner at its `extension/` directory with `npm run test:extension -- <extracted-extension-directory>`.
 
-Publish the verified stable VSIX to the Marketplace with `npx @vscode/vsce publish --packagePath dist/academic-pdf-viewer-<version>.vsix`. Attach that same file to the GitHub release tagged `v<version>` and mark it Latest. Publish the Beta VSIX to GitHub with a tag such as `v<version>-beta.1` and select **Set as a pre-release**. Further Beta iterations can increment the tag suffix. Both tags point at the source commit used to build the packages.
+Publish the verified stable VSIX to the Marketplace with `npx @vscode/vsce publish --packagePath dist/academic-pdf-viewer-<version>.vsix`. Attach that same file to its GitHub release. Publish the Beta VSIX to a GitHub pre-release.
+
+### Release naming
+
+Use the exact Git tag as the GitHub Release title.
+
+| Channel | Tag and title | Example | GitHub status |
+| --- | --- | --- | --- |
+| Stable | `vX.Y.Z` | `v1.6.1` | Full release. Mark the newest stable version Latest. |
+| Beta | `vX.Y.Z-beta.N` | `v1.6.1-beta.1` | Pre-release. Latest belongs to the newest stable version. |
+
+Use three numeric version components and a lowercase `v` prefix. Start the Beta sequence at `1` for each version and increment it for subsequent Beta releases. Put feature descriptions in the release notes.
+
+Each tag points to the source commit used to build its attached VSIX. Stable and Beta packages built together share that commit. Keep published tags tied to their original commits and use a new tag for a subsequent build. When correcting a title, preserve the release notes, assets, channel and current Latest designation.
 
 ## PDF.js maintenance
 
