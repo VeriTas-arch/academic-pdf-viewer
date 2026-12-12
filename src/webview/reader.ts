@@ -1,5 +1,4 @@
-/// <reference path="./globals.d.ts" />
-
+import { config, pdfjsAdapter } from "./pdfjsAdapter.js";
 import type { ExtensionToWebviewMessage, NavigationDirection } from "../shared/protocol.js";
 import { subscribe, vscodeApi } from "./extensionMessages.js";
 import { installInverseSyncTex, setSyncTexPageContexts } from "./synctex.js";
@@ -7,17 +6,13 @@ import { showSectionPicker } from "./sectionPicker.js";
 import { installDarkPaper } from "./darkPaper.js";
 
 (function () {
-    const pdfjsAdapter = window.academicPdfJsAdapter;
-    const config = window.academicViewerConfiguration;
     if (!config.diffRole) {
         vscodeApi.postMessage({ type: "webview.requestDocument" });
     }
     let defaultAltShortcuts = config.defaultAltShortcuts !== false;
     let mouseNavigationEnabled = config.mouseNavigationEnabled !== false;
     let mouseButtonMapping: AcademicMouseButtonMapping = config.mouseButtonMapping === "swapped" ? "swapped" : "standard";
-    window.addEventListener("academic-pdf-viewer-ready", () => {
-        vscodeApi.postMessage({ type: "webview.ready" });
-    }, { once: true });
+    window.addEventListener("academic-pdf-viewer-ready", () => initialize(window.PDFViewerApplication), { once: true });
     window.addEventListener("keydown", handleViewerShortcutBoundary, true);
     window.addEventListener("drop", event => {
         if (event.dataTransfer?.files[0]?.type === "application/pdf") {
@@ -34,7 +29,6 @@ import { installDarkPaper } from "./darkPaper.js";
         back: false,
         forward: false
     };
-    const patchedLinkServices = new WeakSet<PdfJsLinkService>();
 
     let backStack: AcademicNavigationPoint[] = [];
     let forwardStack: AcademicNavigationPoint[] = [];
@@ -72,7 +66,7 @@ import { installDarkPaper } from "./darkPaper.js";
     }
 
     function captureLocation(): AcademicNavigationPoint | null {
-        const viewer = pdfjsAdapter.getViewer();
+        const viewer = window.PDFViewerApplication?.pdfViewer;
         if (!viewer) {
             return null;
         }
@@ -91,7 +85,7 @@ import { installDarkPaper } from "./darkPaper.js";
     }
 
     function restoreLocation(location: AcademicNavigationPoint): void {
-        const viewer = pdfjsAdapter.getViewer();
+        const viewer = window.PDFViewerApplication?.pdfViewer;
         if (!viewer) {
             return;
         }
@@ -127,27 +121,6 @@ import { installDarkPaper } from "./darkPaper.js";
             forwardStack = [];
             saveReaderState();
         }
-    }
-
-    function patchExplicitNavigation(app: PdfJsApplication): void {
-        const linkService = app.pdfLinkService;
-        if (linkService && !patchedLinkServices.has(linkService)) {
-            for (const method of ["goToDestination", "goToPage", "setHash"] as const) {
-                const navigate = linkService[method].bind(linkService);
-                linkService[method] = (...args) => {
-                    recordDeparture();
-                    return navigate(...args);
-                };
-            }
-            patchedLinkServices.add(linkService);
-        }
-
-        const viewer = app.pdfViewer;
-        pdfjsAdapter.interceptPageNumberChanges(viewer, (pageNumber, resetCurrentPageView) => {
-            if (resetCurrentPageView && pageNumber !== viewer.currentPageNumber) {
-                recordDeparture();
-            }
-        });
     }
 
     function handleNavigationMessage(data: ExtensionToWebviewMessage): void {
@@ -278,12 +251,11 @@ import { installDarkPaper } from "./darkPaper.js";
             && event.target.closest(".academic-citation-popup.is-open")) {
             return;
         }
-        const viewer = pdfjsAdapter.getViewer();
+        const viewer = window.PDFViewerApplication?.pdfViewer;
         if (!viewer || viewer.isInPresentationMode || !(event.ctrlKey || event.metaKey)) {
             return;
         }
-        event.preventDefault();
-        event.stopImmediatePropagation();
+        consumeEvent(event);
         if (document.hidden || !event.deltaY) {
             return;
         }
@@ -381,7 +353,7 @@ import { installDarkPaper } from "./darkPaper.js";
         setTimeout(() => {
             if (pdfjsAdapter.getSidebarState()?.isOpen) {
                 document.getElementById("viewsManagerToggleButton")?.click();
-                pdfjsAdapter.getViewer()?.container.focus({ preventScroll: true });
+                window.PDFViewerApplication?.pdfViewer?.container.focus({ preventScroll: true });
             }
         }, 0);
     }
@@ -422,14 +394,12 @@ import { installDarkPaper } from "./darkPaper.js";
                 saveReaderState();
             });
         }
-        patchExplicitNavigation(app);
-        setSyncTexPageContexts(app.pdfViewer);
+        pdfjsAdapter.interceptNavigation(app, recordDeparture);
 
         app.eventBus.on("pagesinit", () => {
             fingerprint = undefined;
             setSyncTexPageContexts(app.pdfViewer);
             resetHistory();
-            patchExplicitNavigation(app);
         });
 
         let scaleLoadId: number | undefined;
@@ -448,7 +418,7 @@ import { installDarkPaper } from "./darkPaper.js";
         }
         app.eventBus.on("scalechanging", reportScale);
         window.addEventListener("academic-pdf-document-loaded", event => {
-            const detail = (event as CustomEvent<{ available: boolean; fingerprint: string; loadId: number }>).detail;
+            const { detail } = event;
             scaleLoadId = detail.available ? detail.loadId : undefined;
             reportScale();
             const state = vscodeApi.getState();
@@ -464,10 +434,9 @@ import { installDarkPaper } from "./darkPaper.js";
             fingerprint = detail.available ? detail.fingerprint : undefined;
         });
         app.eventBus.on("pagesdestroy", () => { fingerprint = undefined; scaleLoadId = undefined; });
-        app.eventBus.on("sidebarviewchanged", saveReaderState);
-        app.eventBus.on("find", saveReaderState);
-        app.eventBus.on("updatefindcontrolstate", saveReaderState);
-        app.eventBus.on("findbarclose", saveReaderState);
+        for (const event of ["sidebarviewchanged", "find", "updatefindcontrolstate", "findbarclose"]) {
+            app.eventBus.on(event, saveReaderState);
+        }
         document.getElementById("findInput")?.addEventListener("focus", saveReaderState);
 
         subscribe(handleNavigationMessage);
@@ -481,8 +450,4 @@ import { installDarkPaper } from "./darkPaper.js";
         });
         window.addEventListener("wheel", handleWheel, { capture: true, passive: false });
     }
-
-    void pdfjsAdapter.whenInitialized().then(initialize).catch(error => {
-        console.error("Failed to initialize Academic PDF navigation layer.", error);
-    });
 }());

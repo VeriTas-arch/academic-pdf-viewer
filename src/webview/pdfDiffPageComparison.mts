@@ -1,3 +1,4 @@
+import { pdfjsAdapter } from "./pdfjsAdapter.js";
 import {
     compareRasters, compareTextTokens, maximumTextTokensPerPage, mergeTextAndRasterResults, pageChangeResult,
     type PageDiffResult, type RasterPage, type TextToken,
@@ -147,7 +148,7 @@ async function renderPage(page: PdfJsPage, scale: number): Promise<RasterPage> {
         await page.render({
             canvasContext: context,
             viewport,
-            annotationMode: window.academicPdfJsAdapter.canvasAnnotationMode(annotations),
+            annotationMode: pdfjsAdapter.canvasAnnotationMode(annotations),
             background: "rgb(255, 255, 255)"
         }).promise;
         return { width, height, pixels: context.getImageData(0, 0, width, height).data };
@@ -160,6 +161,10 @@ async function renderPage(page: PdfJsPage, scale: number): Promise<RasterPage> {
 }
 
 function collectTextTokens(content: PdfJsTextContent, viewport: PdfJsViewport): TextToken[] | null {
+    if (textMetricsContext === undefined) {
+        textMetricsContext = document.createElement("canvas").getContext("2d");
+    }
+    const context = textMetricsContext;
     const tokens: TextToken[] = [];
     for (const item of content.items) {
         if (typeof item.str !== "string" || !item.str.trim() || !Array.isArray(item.transform)) {
@@ -174,7 +179,6 @@ function collectTextTokens(content: PdfJsTextContent, viewport: PdfJsViewport): 
             ?? (style?.descent !== undefined ? 1 + style.descent : 0.8);
         const fallbackTop = -fontHeight * ascentRatio;
         const fallbackBottom = fallbackTop + fontHeight;
-        const context = getTextMetricsContext();
         const fontFamily = style?.fontFamily?.trim();
         if (context && fontFamily) {
             context.font = `${fontHeight}px ${fontFamily}`;
@@ -224,11 +228,4 @@ function collectTextTokens(content: PdfJsTextContent, viewport: PdfJsViewport): 
         }
     }
     return tokens;
-}
-
-function getTextMetricsContext(): CanvasRenderingContext2D | null {
-    if (textMetricsContext === undefined) {
-        textMetricsContext = document.createElement("canvas").getContext("2d");
-    }
-    return textMetricsContext;
 }

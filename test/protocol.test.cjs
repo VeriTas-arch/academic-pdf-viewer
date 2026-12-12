@@ -5,6 +5,15 @@ const {
     PDF_RANGE_FRAME_BYTES, isExtensionToWebviewMessage, isSyncTexForwardRequest, isWebviewToExtensionMessage,
 } = require('../src/shared/protocol.ts');
 
+test('reader actions accept only the registered commands', () => {
+    const accepts = action => isExtensionToWebviewMessage({ type: 'reader.action', action });
+    for (const action of ['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut']) {
+        assert(accepts(action));
+    }
+    assert(!accepts('openFile'));
+    assert(!accepts(['zoomIn']));
+});
+
 test('copy settings accept only the two supported modes', () => {
     const accepts = copyMode => isExtensionToWebviewMessage({ type: 'selection.configure', copyMode });
     assert(accepts('original'));

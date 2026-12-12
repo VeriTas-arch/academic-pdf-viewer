@@ -19,6 +19,7 @@ scripts/**
 note.md
 image/snapshot.png
 image/git_diff.png
+assets/pdfviewer/vendor.json
 tsconfig*.json
 **/eslint.config.mjs
 **/*.map

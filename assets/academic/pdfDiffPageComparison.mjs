@@ -1,3 +1,4 @@
+import { pdfjsAdapter } from "./pdfjsAdapter.js";
 import { compareRasters, compareTextTokens, maximumTextTokensPerPage, mergeTextAndRasterResults, pageChangeResult, } from "./pdfDiffAlgorithm.mjs";
 import { getOrLoadRecentEntry } from "./recentEntries.mjs";
 const maxRenderDimension = 1200;
@@ -126,7 +127,7 @@ async function renderPage(page, scale) {
         await page.render({
             canvasContext: context,
             viewport,
-            annotationMode: window.academicPdfJsAdapter.canvasAnnotationMode(annotations),
+            annotationMode: pdfjsAdapter.canvasAnnotationMode(annotations),
             background: "rgb(255, 255, 255)"
         }).promise;
         return { width, height, pixels: context.getImageData(0, 0, width, height).data };
@@ -139,6 +140,10 @@ async function renderPage(page, scale) {
     }
 }
 function collectTextTokens(content, viewport) {
+    if (textMetricsContext === undefined) {
+        textMetricsContext = document.createElement("canvas").getContext("2d");
+    }
+    const context = textMetricsContext;
     const tokens = [];
     for (const item of content.items) {
         if (typeof item.str !== "string" || !item.str.trim() || !Array.isArray(item.transform)) {
@@ -152,7 +157,6 @@ function collectTextTokens(content, viewport) {
             ?? (style?.descent !== undefined ? 1 + style.descent : 0.8);
         const fallbackTop = -fontHeight * ascentRatio;
         const fallbackBottom = fallbackTop + fontHeight;
-        const context = getTextMetricsContext();
         const fontFamily = style?.fontFamily?.trim();
         if (context && fontFamily) {
             context.font = `${fontHeight}px ${fontFamily}`;
@@ -203,10 +207,4 @@ function collectTextTokens(content, viewport) {
         }
     }
     return tokens;
-}
-function getTextMetricsContext() {
-    if (textMetricsContext === undefined) {
-        textMetricsContext = document.createElement("canvas").getContext("2d");
-    }
-    return textMetricsContext;
 }

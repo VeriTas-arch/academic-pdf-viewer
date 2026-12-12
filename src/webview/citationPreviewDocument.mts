@@ -1,8 +1,7 @@
-import { preparePageExcerpts, type MeasuredTextRow } from "./citationPreviewLines.mjs";
-import { getOrLoadRecentEntry, getRecentEntry, setRecentEntry } from "./recentEntries.mjs";
+import { preparePageExcerpts, type MeasuredTextRow } from "./citationPreviewLines.mts";
+import { getOrLoadRecentEntry, getRecentEntry, setRecentEntry } from "./recentEntries.mts";
 
 const MAX_DOCUMENT_CACHE_ENTRIES = 64;
-const TEXT_RADIUS_PX = 90;
 const PREVIEW_MARGIN_FALLBACK_RATIO = 0.08;
 const TEXT_BOUND_PADDING_PX = 28;
 
@@ -26,7 +25,11 @@ export class CitationPreviewDocument {
     private readonly annotations = new Map<number, Promise<PdfJsAnnotation[]>>();
     private readonly text = new Map<number, Promise<PreviewPageText>>();
 
-    constructor(readonly pdf: PdfJsDocument) {}
+    readonly pdf: PdfJsDocument;
+
+    constructor(pdf: PdfJsDocument) {
+        this.pdf = pdf;
+    }
 
     async resolveDestination(dest: PdfJsDestination): Promise<ResolvedDestination | null> {
         const explicitDest = typeof dest === "string"
@@ -77,8 +80,7 @@ export class CitationPreviewDocument {
     getExcerpt(destination: ResolvedDestination): string | Promise<string> {
         const key = `${destination.pageNumber}:${destination.pdfX}:${destination.pdfY}:${destination.name ?? ""}`;
         return getRecentEntry(this.excerpts, key) ?? this.getPageText(destination.pageNumber).then(({ viewport, excerptAt }) => {
-            const point = destinationPoint(destination, viewport);
-            const text = excerptAt(point.y, { textRadiusPx: TEXT_RADIUS_PX, targetX: point.x }, destination.name);
+            const text = excerptAt(destinationPoint(destination, viewport), destination.name);
             setRecentEntry(this.excerpts, key, text, MAX_DOCUMENT_CACHE_ENTRIES);
             return text;
         });

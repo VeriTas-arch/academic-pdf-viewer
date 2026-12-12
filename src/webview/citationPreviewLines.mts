@@ -1,23 +1,18 @@
-import { findMarginNumbers, hasPotentialMarginNumbers } from "./marginNumbers.mjs";
+import { findMarginNumbers, hasPotentialMarginNumbers } from "./marginNumbers.mts";
 
-export interface PositionedTextRow {
+export interface MeasuredTextRow {
     text: string;
     x: number;
     y: number;
-    width?: number;
-    height?: number;
+    width: number;
+    height: number;
 }
 
-export type MeasuredTextRow = PositionedTextRow & { width: number; height: number };
+const TEXT_RADIUS_PX = 90;
 
 const entryLabel = /^(?:\[(\d{1,4})\]|(\d{1,4})([.)])(?=\s|$))/u;
 const captionPrefix = /^(?:fig(?:ure)?\.?|tab(?:le)?\.?|图|圖|表)\s*(?=[A-Z]?\d|$)/iu;
 const captionLabel = /^(fig(?:ure)?\.?|tab(?:le)?\.?|图|圖|表)\s*([A-Z]?\d+(?:[.-]\d+)*[a-z]?)(?=[\s.:：|–—]|$)/iu;
-
-export function extractPreviewText(rows: readonly MeasuredTextRow[], y: number | null,
-    options: CollectNearbyLinesOptions, destinationName?: string): string {
-    return preparePageExcerpts(rows)(y, options, destinationName);
-}
 
 export function preparePageExcerpts(rows: readonly MeasuredTextRow[]) {
     let body = rows;
@@ -31,10 +26,10 @@ export function preparePageExcerpts(rows: readonly MeasuredTextRow[]) {
             body = runs.filter(run => !margins.has(run)).map(run => run.row);
         }
     }
-    return (y: number | null, options: CollectNearbyLinesOptions, destinationName?: string): string => {
+    return ({ x, y }: { x: number | null; y: number | null }, destinationName?: string): string => {
         const namedCaption = /^(fig(?:ure)?|tab(?:le)?)[.:_-](.*)/i.exec(destinationName ?? "");
         if (y !== null && (namedCaption || !destinationName)) {
-            const text = captionAt(body, y, options, namedCaption);
+            const text = captionAt(body, x, y, namedCaption);
             if (text) {
                 return text;
             }
@@ -42,25 +37,25 @@ export function preparePageExcerpts(rows: readonly MeasuredTextRow[]) {
         const namedCitation = /^(?:cite|bib)[.:_-]/i.test(destinationName ?? "");
         // Named figures, equations and sections can legitimately start with a number.
         const namedContext = /^(?:fig(?:ure)?|tab(?:le)?|eq(?:uation)?|(?:sub)*section|chapter|appendix|page)(?:[.:*_-]|$)/i.test(destinationName ?? "");
-        if (y !== null && typeof options.targetX === "number" && !namedContext) {
-            const text = numberedEntry(body, y, options.targetX, options.textRadiusPx, namedCitation);
+        if (y !== null && x !== null && !namedContext) {
+            const text = numberedEntry(body, x, y, namedCitation);
             if (text) {
                 return text;
             }
         }
-        return collectNearbyLinesFromRows(body, y, options).slice(0, 4).join(" ");
+        return nearbyText(body, x, y);
     };
 }
 
-function captionAt(rows: readonly MeasuredTextRow[], y: number, options: CollectNearbyLinesOptions,
+function captionAt(rows: readonly MeasuredTextRow[], x: number | null, y: number,
     named: RegExpExecArray | null): string {
     const candidates = rows.filter(row => captionPrefix.test(row.text.trim())
         && (named || Math.abs(row.y - y) <= row.height * 2));
-    const distance = (row: MeasuredTextRow) => Math.abs(row.y - y) + Math.abs(row.x - (options.targetX ?? row.x)) * 0.25;
+    const distance = (row: MeasuredTextRow) => Math.abs(row.y - y) + Math.abs(row.x - (x ?? row.x)) * 0.25;
     for (const start of candidates.sort((a, b) => distance(a) - distance(b))) {
-        const nearby = rows.filter(row => row.y >= start.y - 4 && row.y <= start.y + options.textRadiusPx);
+        const nearby = rows.filter(row => row.y >= start.y - 4 && row.y <= start.y + TEXT_RADIUS_PX);
         const [left, right] = columnBounds(nearby, start.x);
-        if (!named && typeof options.targetX === "number" && (options.targetX < left || options.targetX > right)) {
+        if (!named && x !== null && (x < left || x > right)) {
             continue;
         }
         const lines = groupLines(rows.filter(row => row.y >= start.y - 4 && row.x >= left && row.x + row.width <= right));
@@ -90,8 +85,8 @@ function captionAt(rows: readonly MeasuredTextRow[], y: number, options: Collect
     return "";
 }
 
-function numberedEntry(rows: readonly MeasuredTextRow[], y: number, x: number, radius: number, namedCitation: boolean): string {
-    const nearby = rows.filter(row => row.y >= y - 2 && row.y <= y + radius);
+function numberedEntry(rows: readonly MeasuredTextRow[], x: number, y: number, namedCitation: boolean): string {
+    const nearby = rows.filter(row => row.y >= y - 2 && row.y <= y + TEXT_RADIUS_PX);
     const [left, right] = columnBounds(nearby, x);
     const lines = groupLines(rows.filter(row => row.x >= left && row.x + row.width <= right));
     const index = lines.findIndex(line => line.y >= y - 2);
@@ -139,43 +134,23 @@ function joinExcerptLines(lines: string[]): string {
         .replace(/\n/gu, " ");
 }
 
-export interface CollectNearbyLinesOptions {
-    textRadiusPx: number;
-    targetX?: number | null;
-    maxCandidateRows?: number;
-    maxReturnedLines?: number;
-}
-
-export function collectNearbyLinesFromRows(
-    rows: ReadonlyArray<PositionedTextRow>,
-    targetY: number | null,
-    options: CollectNearbyLinesOptions
-): string[] {
-    const nearbyRows = targetY === null
-        ? []
-        : rows.filter(row => Math.abs(row.y - targetY) <= options.textRadiusPx);
-    const isFallback = targetY !== null && nearbyRows.length === 0;
-    let candidateRows = isFallback || targetY === null ? rows : nearbyRows;
-    if (typeof options.targetX === "number" && targetY !== null && !isFallback) {
+function nearbyText(rows: readonly MeasuredTextRow[], x: number | null, y: number | null): string {
+    const nearby = y === null ? [] : rows.filter(row => Math.abs(row.y - y) <= TEXT_RADIUS_PX);
+    let candidates = nearby.length ? nearby : [...rows];
+    if (x !== null && y !== null && nearby.length) {
         // Link destinations usually sit just above the first baseline of the entry.
-        const following = nearbyRows.filter(row => row.y >= targetY - 2);
-        const local = following.length ? following : nearbyRows;
-        const [left, right] = columnBounds(local, options.targetX);
-        candidateRows = local.filter(row => row.x >= left && row.x + (row.width ?? 0) <= right);
+        const following = nearby.filter(row => row.y >= y - 2);
+        const local = following.length ? following : nearby;
+        const [left, right] = columnBounds(local, x);
+        candidates = local.filter(row => row.x >= left && row.x + row.width <= right);
     }
-    if (candidateRows.length === 0) {
-        return [];
-    }
-
-    const sortedCandidateRows = [...candidateRows];
-    sortedCandidateRows.sort((a, b) => Math.abs(a.y - (targetY ?? a.y)) - Math.abs(b.y - (targetY ?? b.y)) || a.y - b.y || a.x - b.x);
-    const selectedRows = sortedCandidateRows.slice(0, options.maxCandidateRows ?? 40);
-    const renderedLines = groupLines(selectedRows).map(line => line.text);
-    return isFallback ? renderedLines.slice(0, options.maxReturnedLines ?? 4) : renderedLines;
+    const distance = (row: MeasuredTextRow) => y === null ? 0 : Math.abs(row.y - y);
+    candidates.sort((a, b) => distance(a) - distance(b) || a.y - b.y || a.x - b.x);
+    return groupLines(candidates.slice(0, 40)).slice(0, 4).map(line => line.text).join(" ");
 }
 
-function groupLines(rows: readonly PositionedTextRow[]) {
-    const lines: Array<{ y: number; parts: PositionedTextRow[] }> = [];
+function groupLines(rows: readonly MeasuredTextRow[]) {
+    const lines: Array<{ y: number; parts: MeasuredTextRow[] }> = [];
     for (const row of [...rows].sort((a, b) => a.y - b.y || a.x - b.x)) {
         const last = lines[lines.length - 1];
         if (!last || Math.abs(last.y - row.y) > 4) {
@@ -188,18 +163,18 @@ function groupLines(rows: readonly PositionedTextRow[]) {
     return lines.map(({ y, parts }) => {
         parts.sort((a, b) => a.x - b.x);
         let text = parts[0].text;
-        let height = parts[0].height ?? 0;
+        let height = parts[0].height;
         for (let i = 1; i < parts.length; i++) {
             const prev = parts[i - 1];
-            const gap = parts[i].x - prev.x - (prev.width ?? 0);
+            const gap = parts[i].x - prev.x - prev.width;
             text += (prev.height && gap <= prev.height * 0.12 ? "" : " ") + parts[i].text;
-            height = Math.max(height, parts[i].height ?? 0);
+            height = Math.max(height, parts[i].height);
         }
         return { x: parts[0].x, y, height, text: text.replace(/\s+/gu, " ").trim() };
     }).filter(line => line.text);
 }
 
-function columnBounds(rows: readonly PositionedTextRow[], x: number): [number, number] {
+function columnBounds(rows: readonly MeasuredTextRow[], x: number): [number, number] {
     if (rows.some(row => !row.width)) {
         return [-Infinity, Infinity];
     }
@@ -212,7 +187,7 @@ function columnBounds(rows: readonly PositionedTextRow[], x: number): [number, n
         const row = byX[i];
         const previous = byX[i - 1];
         const labelGap = previous && /^(?:\[\d+\]|\d+[.)])$/.test(previous.text.trim())
-            ? (previous.height ?? 0) * 2.5 : 0;
+            ? previous.height * 2.5 : 0;
         if (i && row.x - right >= Math.max(12, labelGap)) {
             const middle = (right + row.x) / 2;
             if (x < middle) {
@@ -220,7 +195,7 @@ function columnBounds(rows: readonly PositionedTextRow[], x: number): [number, n
             }
             left = middle;
         }
-        right = Math.max(right, row.x + row.width!);
+        right = Math.max(right, row.x + row.width);
     }
     return [left, Infinity];
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PageAlignment } from "../assets/academic/pdfDiffPageAlignment.mjs";
+import { PageAlignment } from "../src/webview/pdfDiffPageAlignment.mts";
 
 function compare(original, modified) {
     const removed = [], reads = [];

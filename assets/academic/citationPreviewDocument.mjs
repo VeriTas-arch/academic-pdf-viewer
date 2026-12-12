@@ -1,16 +1,15 @@
 import { preparePageExcerpts } from "./citationPreviewLines.mjs";
 import { getOrLoadRecentEntry, getRecentEntry, setRecentEntry } from "./recentEntries.mjs";
 const MAX_DOCUMENT_CACHE_ENTRIES = 64;
-const TEXT_RADIUS_PX = 90;
 const PREVIEW_MARGIN_FALLBACK_RATIO = 0.08;
 const TEXT_BOUND_PADDING_PX = 28;
 /** Caches belong to one PDF, including reads that finish after the viewer opens another one. */
 export class CitationPreviewDocument {
-    pdf;
     excerpts = new Map();
     destinations = new Map();
     annotations = new Map();
     text = new Map();
+    pdf;
     constructor(pdf) {
         this.pdf = pdf;
     }
@@ -59,8 +58,7 @@ export class CitationPreviewDocument {
     getExcerpt(destination) {
         const key = `${destination.pageNumber}:${destination.pdfX}:${destination.pdfY}:${destination.name ?? ""}`;
         return getRecentEntry(this.excerpts, key) ?? this.getPageText(destination.pageNumber).then(({ viewport, excerptAt }) => {
-            const point = destinationPoint(destination, viewport);
-            const text = excerptAt(point.y, { textRadiusPx: TEXT_RADIUS_PX, targetX: point.x }, destination.name);
+            const text = excerptAt(destinationPoint(destination, viewport), destination.name);
             setRecentEntry(this.excerpts, key, text, MAX_DOCUMENT_CACHE_ENTRIES);
             return text;
         });

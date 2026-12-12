@@ -28,7 +28,7 @@ async function fixture(t, reader, { rangeFile, size = rangeFile?.size ?? 1, diff
             createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
             showErrorMessage: message => errors.push(message),
         },
-        Uri: { joinPath: () => ({}) },
+        Uri: { joinPath: () => ({}), parse: value => new URL(value) },
     };
     const context = { subscriptions: [], extensionUri: {} };
     if (rangeFile) {
@@ -124,6 +124,24 @@ test('only a foreground reader takes keyboard focus in its own group before the 
     const diff = await fixture(t, undefined, { diff: true });
     for (const side of [diff.first, diff.modified]) assert.equal(side.panel.reveal.mock.callCount(), 0);
 });
+test('navigation suppresses repeats per direction until key-up or a full idle interval', async t => {
+    const { provider, first } = await fixture(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    provider.navigate('back');
+    t.mock.timers.tick(600);
+    provider.navigate('back');
+    provider.navigate('forward');
+    t.mock.timers.tick(300);
+    provider.navigate('back');
+    assert.deepEqual(first.messages.map(m => m.type), ['navigation.back', 'navigation.forward']);
+    first.received.fire({ type: 'navigation.keyUp', direction: 'back' });
+    provider.navigate('back');
+    assert.equal(first.messages.length, 3);
+    t.mock.timers.tick(801);
+    provider.navigate('back');
+    assert.equal(first.messages.length, 4);
+});
+
 test('file changes reload ordinary splits together and leave shared diff revisions pinned', async t => {
     let reads = 0;
     const f = await fixture(t, async () => new Uint8Array([++reads + 1]));
@@ -225,6 +243,17 @@ test('reader options keep document scope and update only affected controls', asy
     assert.deepEqual(second.messages, []);
 });
 
+test('a recreated reader receives link preview settings changed while hidden', async t => {
+    const f = await fixture(t);
+    f.first.hide();
+    f.settings['linkPreview.trigger'] = 'alt';
+    f.changed('linkPreview.trigger');
+    f.first.messages.length = 0;
+    f.first.show();
+    f.first.received.fire({ type: 'webview.ready' });
+    assert.equal(f.first.messages.find(m => m.type === 'linkPreview.configure')?.trigger, 'alt');
+});
+
 test('inverse SyncTeX uses the originating PDF and consumes the context-menu position once', async t => {
     const f = await fixture(t);
     const events = [];
@@ -268,6 +297,19 @@ test('paragraph copy writes only the latest requested selection from its origina
     await f.provider.reloadActive();
     reply(second, beforeReload.requestId, 'old document');
     assert.deepEqual(f.clipboardWrites, ['Selected paragraph']);
+});
+
+test('a reload before the webview starts cannot block its initial request', async t => {
+    const f = await fixture(t, async () => Uint8Array.of(2));
+    const view = await f.createView('slow.pdf');
+    f.provider.resolveCustomEditor(view.document, view.panel, f.token);
+    const post = view.panel.webview.postMessage;
+    view.panel.webview.postMessage = async () => false;
+    await f.provider.reloadActive();
+    view.panel.webview.postMessage = post;
+    await view.ready();
+    assert(view.loadId);
+    assert.deepEqual(f.errors, []);
 });
 
 test('a failed initial PDF read is attempted once across both readiness messages', async t => {
@@ -347,7 +389,7 @@ test('one cancelled editor cannot abort another reader sharing the same PDF byte
 
 test('buffered PDF reloads reuse dedicated storage and send only the bytes of a sliced buffer', async t => {
     const owned = new Uint8Array([1, 2]);
-    const sliced = new Uint8Array([0, 3, 4, 0]).subarray(1, 3);
+    const sliced = Buffer.from([0, 3, 4, 0]).subarray(1, 3);
     const reads = [owned, sliced];
     const f = await fixture(t, async () => reads.shift());
     await f.provider.reloadActive();
@@ -457,11 +499,34 @@ test('a ranged replacement keeps the previous file readable until the viewer clo
     assert.equal(closed, 1);
 });
 
+test('a refused range reload closes only the replacement and keeps the previous PDF usable', async t => {
+    let closed = 0;
+    const rangeFile = {
+        size: 2 * 1024 * 1024,
+        async read(_begin, length) { return new ArrayBuffer(length); },
+        async close() { closed++; },
+    };
+    const { provider, first } = await fixture(t, () => assert.fail('read the whole remote PDF'), { rangeFile });
+    const post = first.panel.webview.postMessage;
+    first.panel.webview.postMessage = async message => message.type === 'document.loadRange' ? false : post(message);
+    await provider.reloadActive();
+    assert.equal(closed, 1);
+    first.received.fire({ type: 'document.rangeRequest', loadId: first.loadId, requestId: 1, begin: 65536, length: 8192 });
+    await tick();
+    assert.equal(first.messages.at(-1).type, 'document.rangeData');
+    provider.copyAsParagraph();
+    assert.equal(first.messages.at(-1).type, 'selection.copyParagraph');
+    first.dispose();
+    assert.equal(closed, 2);
+});
+
 test('diff reload rejects an oversized pair before reading either PDF', async t => {
     const f = await fixture(t, () => assert.fail('read a PDF before enforcing the pair limit'),
         { diff: true, size: 300 * 1024 * 1024 });
     await f.provider.reloadActive();
     assert.match(f.errors[0], /combined safety limit/);
+    f.provider.copyAsParagraph();
+    assert.equal(f.modified.messages.at(-1)?.type, 'selection.copyParagraph');
 });
 
 test('a newer reload cancels its predecessor and only publishes the latest PDF', async t => {
@@ -480,6 +545,117 @@ test('a newer reload cancels its predecessor and only publishes the latest PDF',
     assert.deepEqual(f.errors, []);
 });
 
+test('forward SyncTeX waits for a reload and resumes on the displayed PDF after a read failure', async t => {
+    const reads = pendingReads();
+    const { provider, first } = await fixture(t, reads.reader);
+    const request = { type: 'synctex.forward', pdfUri: first.document.uri.toString(), pageNumber: 1, x: 24, y: 36 };
+    for (const success of [false, true]) {
+        const reload = provider.reloadActive();
+        await tick();
+        first.messages.length = 0;
+        assert(provider.synctexForward(request));
+        assert.deepEqual(first.messages, []);
+        const read = reads.requests.at(-1);
+        if (success) read.resolve(Uint8Array.of(2));
+        else read.reject(new Error('fixture read failed'));
+        await reload;
+        const sent = first.messages.at(-1);
+        assert.equal(sent.type, 'synctex.forward');
+        assert.equal(sent.loadId, success ? first.messages[0].loadId : first.loadId);
+        if (success) assert.notEqual(sent.loadId, first.loadId);
+    }
+});
+
+for (const failure of ['returns false', 'rejects']) {
+    test(`copy and queued SyncTeX resume on the displayed PDF when reload delivery ${failure}`, async t => {
+        const { provider, first } = await fixture(t, async () => Uint8Array.of(2));
+        const post = first.panel.webview.postMessage;
+        const delivery = Promise.withResolvers();
+        first.panel.webview.postMessage = message => message.type === 'document.load' ? delivery.promise : post(message);
+        const reload = provider.reloadActive();
+        await tick();
+        assert(provider.synctexForward({ pdfUri: first.document.uri.toString(), pageNumber: 1, x: 10, y: 20 }));
+        provider.copyAsParagraph();
+        assert.deepEqual(first.messages, []);
+        if (failure === 'rejects') delivery.reject(new Error('Cannot deliver PDF'));
+        else delivery.resolve(false);
+        await reload;
+        provider.copyAsParagraph();
+        assert.deepEqual(first.messages.map(m => m.type), ['synctex.forward', 'selection.copyParagraph']);
+        assert.equal(first.messages[0].loadId, first.loadId);
+    });
+}
+
+test('a late delivery failure cannot roll back a newer PDF', async t => {
+    const { provider, first, errors } = await fixture(t, async () => Uint8Array.of(2));
+    const post = first.panel.webview.postMessage;
+    const delivery = Promise.withResolvers();
+    first.panel.webview.postMessage = () => delivery.promise;
+    const previous = provider.reloadActive();
+    await tick();
+    first.panel.webview.postMessage = post;
+    await provider.reloadActive();
+    const current = first.messages.at(-1).loadId;
+    delivery.reject(new Error('Stale delivery'));
+    await previous;
+    assert(provider.synctexForward({ pdfUri: first.document.uri.toString(), pageNumber: 1, x: 10, y: 20 }));
+    assert.equal(first.messages.at(-1).type, 'synctex.forward');
+    assert.equal(first.messages.at(-1).loadId, current);
+    assert.deepEqual(errors, []);
+});
+
+for (const readFailsFirst of [false, true]) {
+    test(`a failed second read resumes the first delivery when it succeeds ${readFailsFirst ? 'later' : 'earlier'}`, async t => {
+        const reads = pendingReads();
+        const { provider, first } = await fixture(t, reads.reader);
+        const delivery = Promise.withResolvers();
+        const post = first.panel.webview.postMessage;
+        first.panel.webview.postMessage = message => {
+            void post(message);
+            return message.type === 'document.load' ? delivery.promise : Promise.resolve(true);
+        };
+        const previous = provider.reloadActive();
+        await tick();
+        reads.requests[0].resolve(Uint8Array.of(2));
+        await tick();
+        const displayedId = first.messages.at(-1).loadId;
+        const current = provider.reloadActive();
+        await tick();
+        assert(provider.synctexForward({ pdfUri: first.document.uri.toString(), pageNumber: 1, x: 10, y: 20 }));
+        const accept = async () => { delivery.resolve(true); await previous; };
+        const fail = async () => { reads.requests[1].reject(new Error('Read failed')); await current; };
+        if (readFailsFirst) await fail();
+        else await accept();
+        assert.equal(first.messages.length, 1);
+        if (readFailsFirst) await accept();
+        else await fail();
+        assert.equal(first.messages.at(-1).type, 'synctex.forward');
+        assert.equal(first.messages.at(-1).loadId, displayedId);
+    });
+}
+
+test('hiding a reader cancels its reload and only resumes SyncTeX on the recreated webview', async t => {
+    const reads = pendingReads();
+    const { provider, first, errors } = await fixture(t, reads.reader);
+    const reload = provider.reloadActive();
+    await tick();
+    assert(provider.synctexForward({ pdfUri: first.document.uri.toString(), pageNumber: 1, x: 10, y: 20 }));
+    first.hide();
+    assert.equal(reads.requests[0].token.isCancellationRequested, true);
+    await reload;
+    first.received.fire({ type: 'webview.ready' });
+    first.show();
+    provider.copyAsParagraph();
+    assert.deepEqual(first.messages, []);
+    first.received.fire({ type: 'webview.ready' });
+    await tick();
+    const load = first.messages.find(m => m.type === 'document.load');
+    assert.notEqual(load.loadId, first.loadId);
+    assert.equal(first.messages.at(-1).type, 'synctex.forward');
+    assert.equal(first.messages.at(-1).loadId, load.loadId);
+    assert.deepEqual(errors, []);
+});
+
 test('closing a panel cancels its pending reload and suppresses late errors', async t => {
     const reads = pendingReads();
     const f = await fixture(t, reads.reader);
@@ -490,6 +666,21 @@ test('closing a panel cancels its pending reload and suppresses late errors', as
     assert.equal(reads.requests[0].token.isCancellationRequested, true);
     assert.deepEqual(f.first.messages, []);
     assert.deepEqual(f.errors, []);
+});
+
+test('closing either pane during a reload leaves the other PDF usable', async t => {
+    for (const closeOriginal of [true, false]) {
+        const reads = pendingReads();
+        const { provider, first, modified, errors } = await fixture(t, reads.reader, { diff: true });
+        const reload = provider.reloadActive();
+        await tick();
+        const [closing, remaining] = closeOriginal ? [first, modified] : [modified, first];
+        closing.dispose();
+        await reload;
+        provider.copyAsParagraph();
+        assert.equal(remaining.messages.at(-1)?.type, 'selection.copyParagraph');
+        assert.deepEqual(errors, []);
+    }
 });
 
 test('a failed diff-side read cancels the other side without replacing either document', async t => {
@@ -504,6 +695,59 @@ test('a failed diff-side read cancels the other side without replacing either do
     assert.deepEqual([...f.first.document.data], [1]);
     assert.deepEqual([...second.document.data], [1]);
     assert.equal(f.errors.length, 1);
+    f.first.received.fire({ type: 'diff.scroll', loadId: f.first.loadId, pageNumber: 1, pageRatio: 0, documentRatio: 0 });
+    assert.equal(second.messages.at(-1)?.type, 'diff.applyScroll');
+});
+
+test('a refused diff reload keeps the displayed revision and disables mismatched highlights', async t => {
+    const { provider, first, modified, errors } = await fixture(t, async () => Uint8Array.of(2), { diff: true });
+    await provider.setDiffHighlights(true);
+    const post = first.panel.webview.postMessage;
+    first.panel.webview.postMessage = async message => message.type === 'document.load' ? false : post(message);
+    await provider.reloadActive();
+    assert.equal(errors.length, 1);
+    assert.equal(provider.navigateDiffChange('next'), false);
+    for (const side of [first, modified]) {
+        assert.equal(side.messages.at(-1).enabled, false);
+    }
+    first.received.fire({ type: 'diff.focus', loadId: first.loadId });
+    provider.copyAsParagraph();
+    assert.equal(first.messages.at(-1).type, 'selection.copyParagraph');
+    await provider.setDiffHighlights(true);
+    assert.deepEqual([...new Uint8Array(modified.messages.at(-1).originalData)], [1]);
+});
+
+test('alignment and highlights wait for the original side to accept a diff reload', async t => {
+    const { provider, first, modified } = await fixture(t, async () => Uint8Array.of(2), { diff: true });
+    const delivery = Promise.withResolvers();
+    const post = first.panel.webview.postMessage;
+    first.panel.webview.postMessage = message => message.type === 'document.load' ? delivery.promise : post(message);
+    const reload = provider.reloadActive();
+    await tick();
+    const loadId = modified.messages.at(-1).loadId;
+    modified.received.fire({ type: 'diff.requestAlignment', loadId });
+    const enabling = provider.setDiffHighlights(true);
+    await tick();
+    assert.deepEqual(modified.messages.map(m => m.type), ['document.load']);
+    delivery.resolve(true);
+    await Promise.all([reload, enabling]);
+    const alignment = modified.messages.find(m => m.type === 'diff.alignmentSource');
+    assert.deepEqual([...new Uint8Array(alignment.data)], [2]);
+    assert.deepEqual([...new Uint8Array(modified.messages.at(-1).originalData)], [2]);
+});
+
+test('diff reload restores highlights with the new original and discards earlier results', async t => {
+    const { provider, first, modified } = await fixture(t, async () => Uint8Array.of(2), { diff: true });
+    await provider.setDiffHighlights(true);
+    const previous = modified.messages.at(-1).sessionId;
+    await provider.reloadActive();
+    const enabled = modified.messages.at(-1);
+    assert.equal(enabled.enabled, true);
+    assert.notEqual(enabled.sessionId, previous);
+    assert.deepEqual([...new Uint8Array(enabled.originalData)], [2]);
+    first.messages.length = 0;
+    modified.received.fire({ type: 'diff.removedPageRange', sessionId: previous, fromPage: 1, toPage: 2 });
+    assert.deepEqual(first.messages, []);
 });
 
 test('diff scroll rejects stale loads and tags the target load with highlights disabled', async t => {
@@ -546,6 +790,8 @@ test('only serves alignment bytes once for the current modified panel and naviga
     modified.received.fire({ type: 'diff.focus', loadId: leftId });
     assert.equal(f.provider.navigateDiffChange('next'), true);
     assert.deepEqual(f.first.messages.at(-1), { type: 'diff.navigate', sessionId, direction: 'next' });
+    f.provider.copyAsParagraph();
+    assert.equal(f.first.messages.at(-1).type, 'selection.copyParagraph');
     const end = { type: 'diff.scanStatus', sessionId, requestId: 3, status: 'noNext' };
     f.first.messages.length = 0;
     f.first.received.fire(end);
@@ -573,6 +819,23 @@ test('only the original pane requests a cross-pane scan and only the modified pa
     modified.received.fire({ ...result, role: 'modified' });
     assert.deepEqual(first.messages, [{ ...result, type: 'diff.revealChange' }]);
     assert.equal(modified.messages.length, 1);
+});
+
+test('a hidden diff side opens the reloaded revision when its webview returns', async t => {
+    const { provider, first, modified } = await fixture(t, async () => Uint8Array.of(2), { diff: true });
+    await provider.setDiffHighlights(true);
+    first.hide();
+    first.messages.length = 0;
+    await provider.reloadActive();
+    assert.deepEqual(first.messages, []);
+    first.show();
+    first.received.fire({ type: 'webview.ready' });
+    await tick();
+    const load = first.messages.find(m => m.type === 'document.load');
+    assert(load);
+    assert.deepEqual([...new Uint8Array(load.data)], [2]);
+    assert.equal(modified.messages.at(-1).enabled, true);
+    assert.deepEqual([...new Uint8Array(modified.messages.at(-1).originalData)], [2]);
 });
 
 test('restores enabled highlights after both hidden diff webviews become ready again', async t => {

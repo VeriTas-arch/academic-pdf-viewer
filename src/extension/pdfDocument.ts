@@ -6,9 +6,7 @@ export function toArrayBuffer(data: Uint8Array): ArrayBuffer {
     if (data.buffer instanceof ArrayBuffer && data.byteOffset === 0 && data.byteLength === data.buffer.byteLength) {
         return data.buffer;
     }
-    const copy = new ArrayBuffer(data.byteLength);
-    new Uint8Array(copy).set(data);
-    return copy;
+    return new Uint8Array(data).buffer;
 }
 
 interface PendingRead {

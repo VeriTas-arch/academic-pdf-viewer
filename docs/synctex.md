@@ -1,29 +1,27 @@
 # SyncTeX integration
 
-Academic PDF Viewer provides both an opt-in local command-line bridge and a transport API for TeX extensions. Set `academicPdfViewer.tex.synctex` to choose whether a PDF double-click or context-menu action requests inverse synchronization.
+Use the [built-in bridge](#built-in-bridge) to jump between a local TeX source and its PDF. If a TeX extension already handles SyncTeX through the [extension API](#extension-api), leave the bridge disabled so only one handler opens the source.
 
 ## Built-in bridge
 
-Enable `academicPdfViewer.tex.bridge.enabled` in a trusted workspace to use a local SyncTeX executable directly. The bridge was designed and tested with MiKTeX `synctex.exe` and expects its `view`/`edit` command-line protocol. Compatible `synctex` executables from other distributions may also work, but ConTeXt `mtxrun --script synctex` uses different commands and output formats and is not currently supported by the bridge; integrate it through the extension API instead.
+1. Open a trusted workspace with a local `.tex` file. Set `academicPdfViewer.tex.bridge.enabled` to `true` in the workspace settings.
+2. Compile with SyncTeX enabled. For example, run `pdflatex -synctex=1 paper.tex` in the source directory. Keep `paper.pdf` and the matching `paper.synctex.gz` or `paper.synctex` from the same build.
+3. Place the caret in the source and run **TeX: SyncTeX Forward Search** from the editor title bar, context menu or Command Palette. The PDF opens beside the source. You can assign a shortcut in Keyboard Shortcuts.
+4. Double-click ordinary page text to return to the source. Avoid links and form controls. For a context menu, set `academicPdfViewer.tex.synctex` to `rightclick`, right-click the page and choose **PDF: SyncTeX Inverse Search**. The default is `doubleclick`. Choosing `off` disables only inverse search.
 
-By default, forward search maps the active `.tex` file to a sibling PDF with the same base name. If the PDF is written elsewhere, set `academicPdfViewer.tex.bridge.pdfPath` to its absolute path or to a path relative to the workspace folder. Set `academicPdfViewer.tex.bridge.executable` when a compatible `synctex` executable is not on `PATH`.
+### Paths and troubleshooting
 
-With the bridge enabled:
-
-- Run **TeX: SyncTeX Forward Search** from the `.tex` editor title bar, editor context menu, or Command Palette. No default keybinding is claimed; bind this command in VS Code's Keyboard Shortcuts editor if desired.
-- Double-click the PDF for inverse search when `academicPdfViewer.tex.synctex` is `doubleclick`, or use the page context menu when it is `rightclick`.
-
-Compile with SyncTeX enabled so the executable can find a matching `.synctex` or `.synctex.gz` file. For example, `pdflatex -synctex=1 paper.tex` produces `paper.pdf` and `paper.synctex.gz`. The bridge runs the configured executable directly for local `file:` documents in trusted workspaces. If a jump fails, check **Academic PDF Viewer SyncTeX** in VS Code's Output panel.
-
-Forward-search precision is limited by the SyncTeX producer. MiKTeX can return the same PDF point and enclosing box for different columns on one source line; in that case, the viewer intentionally highlights the complete returned line box. For inverse search, the bridge uses an unambiguous PDF text hint to recover the source column when SyncTeX reports `Column:-1`, and otherwise selects the resolved source line.
+- **Wrong PDF.** Forward search looks for a sibling PDF with the source file's base name. To jump from `chapters/intro.tex` to your project's main PDF, set `academicPdfViewer.tex.bridge.pdfPath` to `build/paper.pdf`. Relative paths start at the workspace folder containing the source. Absolute paths also work. Inverse search resolves relative source paths returned by SyncTeX from the PDF directory.
+- **Command fails.** Check **Academic PDF Viewer SyncTeX** in the Output panel. The bridge runs `synctex` from `PATH` by default. Set `academicPdfViewer.tex.bridge.executable` to an executable name or path without arguments. The bridge expects the MiKTeX `synctex.exe` protocol for `view` and `edit`. ConTeXt's `mtxrun --script synctex` needs a separate integration.
+- **Only a line is selected.** MiKTeX can return the same PDF line box for several source columns. For inverse search, the bridge uses the reported one-based column if it falls within the line. Otherwise it looks for a unique match for the PDF text hint on that line. Without a unique match, it selects the whole line.
 
 ## Extension API
 
-The public API remains available for TeX extensions that manage their own build directories, source roots, remote environments, or SyncTeX process.
-
-From your extension's `activate` function, activate Academic PDF Viewer and subscribe to inverse requests through its exported API:
+The API works with the bridge disabled. Your extension runs SyncTeX and resolves project paths. Call `connectViewer` once from your extension's `activate` function with its context and your inverse-search handler. Keep the returned `tex` object for your source editor command.
 
 ```ts
+import * as vscode from 'vscode';
+
 interface SyncTexForwardRequest {
     type: 'synctex.forward';
     pdfUri: string;
@@ -52,57 +50,43 @@ interface AcademicPdfViewerApi {
     };
 }
 
-const extension = vscode.extensions.getExtension<AcademicPdfViewerApi>(
-    'ovolab-veritas.academic-pdf-viewer',
-);
-if (!extension) {
-    return;
+export async function connectViewer(
+    context: vscode.ExtensionContext,
+    onInverse: (event: SyncTexInverseEvent) => void,
+) {
+    const extension = vscode.extensions.getExtension<AcademicPdfViewerApi>(
+        'ovolab-veritas.academic-pdf-viewer',
+    );
+    if (!extension) {
+        throw new Error('Install Academic PDF Viewer to use SyncTeX.');
+    }
+    const { tex } = await extension.activate();
+    context.subscriptions.push(tex.onDidRequestInverseSyncTex(onInverse));
+    return tex;
 }
-const api = await extension.activate();
-const subscription = api.tex.onDidRequestInverseSyncTex((request: SyncTexInverseEvent) => {
-    // Resolve request.pdfUri and map this PDF position back to a TeX source position.
-});
-context.subscriptions.push(subscription);
+
+export async function showPosition(
+    tex: AcademicPdfViewerApi['tex'],
+    pdfUri: vscode.Uri,
+    position: Omit<SyncTexForwardRequest, 'type' | 'pdfUri'>,
+) {
+    await vscode.commands.executeCommand(
+        'vscode.openWith', pdfUri, 'academicPdfViewer.pdf', vscode.ViewColumn.Beside,
+    );
+    return tex.synctexForward({
+        ...position,
+        type: 'synctex.forward',
+        pdfUri: pdfUri.toString(),
+    });
+}
 ```
 
-For forward synchronization, open the target PDF in Academic PDF Viewer, then send the position returned by SyncTeX.
+For a target on page 3, call `await showPosition(tex, pdfUri, { pageNumber: 3, x: 144, y: 216 })`. You can also pass the complete request to `await vscode.commands.executeCommand<boolean>('academicPdfViewer.tex.synctexForward', request)`. Both calls return the same boolean.
 
-```ts
-await vscode.commands.executeCommand(
-    'vscode.openWith', pdfUri, 'academicPdfViewer.pdf', vscode.ViewColumn.Beside,
-);
-const request: SyncTexForwardRequest = {
-    type: 'synctex.forward',
-    pdfUri: pdfUri.toString(),
-    pageNumber: 3,
-    x: 144,
-    y: 216,
-};
+### Request and event fields
 
-const accepted = api.tex.synctexForward(request);
-```
-
-To send the request through the registered command, replace the last line with the following call.
-
-```ts
-const accepted = await vscode.commands.executeCommand<boolean>(
-    'academicPdfViewer.tex.synctexForward',
-    request,
-);
-```
-
-The public command requires the complete request object, so an external TeX
-integration should expose its own source-side command that runs SyncTeX and then
-calls this API.
-
-`pdfUri` is the canonical URI string produced by `vscode.Uri.toString()`, including its scheme and any query or fragment. `pageNumber` is one-based. `x` and `y` are PDF coordinates measured from the top-left corner in 72-dpi points. `targetBox`, when available, uses the same coordinate system and describes the enclosing SyncTeX line box from its top-left corner. A `true` forward result means that a matching open document accepted and queued the request; the latest request for that document wins. A `false` result means that the request was invalid or no matching document was open.
-
-An applied forward request briefly highlights `targetBox` when supplied, or
-falls back to marking the reported PDF point, and keeps the target inside the
-visible area. Inverse requests can additionally include `context`
-from the PDF text layer and the zero-based `offset` of the clicked character in
-that text. Integrations may pass those fields to SyncTeX's content hint and use
-them to recover a source column when the SyncTeX producer reports `Column:-1`;
-the fields are absent when no reliable text-layer hit is available.
+- **Document.** Use `pdfUri.toString()` with the scheme, query and fragment intact. A result of `true` means the open document queued the request. The latest pending request wins. Rendering can still fail, for example if the page is out of range. A result of `false` means the request was invalid or no matching document was open.
+- **Position.** Count physical pages from 1. Measure `x` rightward and `y` downward from the top-left corner of the unrotated PDF.js `viewBox`, in points (72 per inch). The viewer accounts for the PDF's user unit, rotation and zoom. An optional `targetBox` uses the same origin and units, with positive width and height. The viewer briefly highlights this box or marks the point if the box is absent.
+- **Inverse text hint.** With a reliable text-layer hit, the event includes both `context` (up to 256 UTF-16 code units) and `offset` (a zero-based caret position from 0 through `context.length`). Otherwise both fields are absent. Keep inverse search enabled to receive these events.
 
 [Reader settings](./user-guide.md#settings) · [Back to README](../README.md)

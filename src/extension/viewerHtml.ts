@@ -72,8 +72,7 @@ export function renderViewerHtml(
 <meta id="pdf-preview-config" data-config="${config}">
 <link rel="resource" type="application/l10n" href="${attributeUri('pdfviewer/lib/web/locale/locale.json')}">
 ${links('stylesheet', 'pdfviewer/lib/web/viewer.css', 'pdfviewer/lib/pdf.css', 'academic/reader.css', 'academic/citationPreview.css')}
-${links('modulepreload', 'shared/protocol.js', 'academic/extensionMessages.js', 'academic/pdfRangeTransport.js')}
-<script src="${attributeUri('academic/pdfjsAdapter.js')}"></script>
+${links('modulepreload', 'shared/protocol.js', 'academic/extensionMessages.js', 'academic/pdfRangeTransport.js', 'academic/pdfjsAdapter.js')}
 ${modules.map(path => `<script src="${attributeUri(path)}" type="module"></script>`).join('\n')}`;
 
     return viewerHtml

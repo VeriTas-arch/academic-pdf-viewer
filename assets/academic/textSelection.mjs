@@ -1,7 +1,7 @@
-/// <reference path="./globals.d.ts" />
+import { config, pdfjsAdapter } from "./pdfjsAdapter.js";
 import { subscribe, vscodeApi } from "./extensionMessages.js";
 import { getSelectedParagraphText } from "./paragraphCopy.mjs";
-let copyMode = window.academicViewerConfiguration.copyMode ?? "paragraph";
+let copyMode = config.copyMode ?? "paragraph";
 // A link lives in a different DOM layer from its printed characters. Let a
 // drag hit the underlying text in either direction, keeping a tap as a link.
 let pointerId;
@@ -192,42 +192,11 @@ subscribe(message => {
     }
 });
 function installTextSelection(bus) {
-    const watched = new WeakSet();
-    const geometry = new WeakMap();
     const context = document.createElement("canvas").getContext("2d");
     if (!context) {
         return;
     }
-    bus.on("pagerender", ({ source }) => {
-        const page = source.pdfPage;
-        if (!page || watched.has(page)) {
-            return;
-        }
-        watched.add(page);
-        // Observe the stream the native text layer already needs. Keep geometry
-        // with that layer so evicting a page also releases the text runs.
-        const streamText = page.streamTextContent.bind(page);
-        page.streamTextContent = options => {
-            const stream = streamText(options);
-            const layer = source.textLayer?.div;
-            if (!layer || !options?.includeMarkedContent || !options.disableNormalization) {
-                return stream;
-            }
-            const content = { items: [], styles: {} };
-            geometry.set(layer, content);
-            return stream.pipeThrough(new TransformStream({
-                transform(chunk, controller) {
-                    Object.assign(content.styles, chunk.styles);
-                    for (const item of chunk.items) {
-                        if (item.str) {
-                            content.items.push(item);
-                        }
-                    }
-                    controller.enqueue(chunk);
-                }
-            }));
-        };
-    });
+    const geometry = pdfjsAdapter.observeTextLayers(bus);
     bus.on("textlayerrendered", ({ source }) => {
         const layer = source.textLayer?.div;
         layer?.addEventListener("copy", handleTextCopy);

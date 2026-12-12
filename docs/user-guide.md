@@ -2,7 +2,7 @@
 
 ## Reading and navigation
 
-Open a PDF in VS Code. To switch from another viewer, right-click the editor tab and choose **Reopen Editor With… → Academic PDF Viewer**. For first-time setup or switching builds, see [Installation](#installation).
+Open a PDF up to 512 MiB in VS Code. To switch from another viewer, right-click the editor tab and choose **Reopen Editor With… → Academic PDF Viewer**. For first-time setup or switching builds, see [Installation](#installation).
 
 - **Move around a paper.** Enter a page number or label, pick a thumbnail, or search the document outline by section title. After following a link, use **PDF: Navigate Back** to return to the position you were reading. A narrow sidebar closes when you choose a thumbnail or section.
 - **Fit the page.** Choose **More → Page Width**, or click the zoom percentage in the status bar for more choices. The editor title has zoom buttons. Wheel zoom follows the pointer while the page can scroll horizontally and keeps narrower pages centered.
@@ -66,13 +66,13 @@ With the local bridge enabled and a matching `.synctex` or `.synctex.gz` file av
 
 ## Installation
 
+Both builds require VS Code 1.134 or later. Beta also requires a compatible version of the `customEditorDiffs` Proposed API.
+
 ### Install the stable release
 
 Install Academic PDF Viewer from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=ovolab-veritas.academic-pdf-viewer). To install it manually, download the VSIX from the [latest stable release](https://github.com/VeriTas-arch/academic-pdf-viewer/releases/latest) and run **Extensions: Install from VSIX...**.
 
 ### Install the Beta
-
-The Beta build uses VS Code's `customEditorDiffs` Proposed API to compare PDF revisions from Git.
 
 1. Find the newest entry marked **Pre-release** on [GitHub Releases](https://github.com/VeriTas-arch/academic-pdf-viewer/releases). Under **Assets**, download the file ending in `-beta.vsix`.
 2. In VS Code, run **Extensions: Install from VSIX...** and choose the downloaded file.
@@ -88,12 +88,16 @@ Stable and Beta share the extension ID and version. To switch between their VSIX
 
 ## Compare PDF revisions in Beta
 
-After [setting up the Beta](#install-the-beta), open a changed or staged PDF from Source Control. The pane labels identify `HEAD`, `Index`, or `Working Tree` when available. Highlights are off when the comparison opens. Choose **PDF Diff: Show Highlights** in the editor title bar to see changes in red on the original and green on the modified side.
+After [setting up the Beta](#install-the-beta), open a modified PDF in Source Control. Under **Changes**, Git compares the index with the working tree. Under **Staged Changes**, it compares `HEAD` with the index. The two PDFs can total up to 512 MiB.
+
+In VS Code 1.150.0, clicking a newly added or deleted PDF in Source Control opens the available revision in a single reader. The [built-in Git extension](https://github.com/microsoft/vscode/blob/1.150.0/extensions/git/src/repository.ts#L440-L532) requests a comparison only when it supplies both sides.
+
+Highlights are off when the comparison opens. Choose **PDF Diff: Show Highlights** in the editor title bar to see changes in red on the original and green on the modified side.
 
 ![Side-by-side PDF comparison of the Index and Working Tree with changed regions highlighted](https://raw.githubusercontent.com/VeriTas-arch/academic-pdf-viewer/main/image/git_diff.png)
 
-Use the title-bar arrows or **PDF Diff: Previous Change** and **PDF Diff: Next Change** to move between changes. Scrolling is synchronized and each side has its own zoom. Pages are compared on demand. After a file or Git revision changes, **PDF: Reload** refreshes both sides.
+Use the title-bar arrows or **PDF Diff: Previous Change** and **PDF Diff: Next Change** to move between changes. Scrolling is synchronized and each side has its own zoom. With highlights enabled, the viewer compares all pages of short PDFs and prioritizes visible and nearby pages in longer PDFs. After a file or Git revision changes, **PDF: Reload** refreshes both sides.
 
-If a diff stops opening after a VS Code update, check that the Beta is installed and the proposal is enabled, then fully restart VS Code. The Beta has been tested on VS Code 1.134.0 and 1.148.0. Source Control comparisons and highlights were also verified with the 1.6.0 Beta on VS Code 1.149.1 for Windows.
+If a **modified** PDF opens in one pane, choose **Open Changes** or enable `git.openDiffOnClick`. If comparison still fails, check that Git is available, confirm the Beta is installed, and [restart VS Code with the proposal enabled](#install-the-beta). Check the [release notes for your Beta](https://github.com/VeriTas-arch/academic-pdf-viewer/releases) for tested VS Code versions.
 
 [Back to README](../README.md)

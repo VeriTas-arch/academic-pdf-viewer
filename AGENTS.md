@@ -19,7 +19,8 @@
 1. Inspect `git status` and identify the exact files in scope.
 2. Update the narrowest source and test surface that can express the change.
 3. Run `npm run compile` after changing the webview or shared protocol source.
-4. Select the required checks from the verification matrix below.
+   The clean build in `npm run check` includes this step.
+4. Run the checks in every applicable row of the verification matrix.
 5. Review `git diff --check`, the final diff, and the worktree status before
    committing.
 
@@ -30,11 +31,12 @@ path. The automated suites must remain independently invoked.
 
 | Change area | Required verification |
 | --- | --- |
-| Documentation only | Check commands, links, headings, and `git diff --check`. |
+| Documentation only | Check [documentation conventions](docs/development.md#documentation), commands, links, headings, and `git diff --check`. |
+| Automated tests | Run the affected suite independently. Include `npm run check` for TypeScript changes. |
 | Extension, webview, protocol, or scripts | `npm run check` and `npm test`. |
 | PDF.js adapter, reader UI, citation preview, or PDF diff rendering | `npm run check`, `npm test`, and `npm run test:viewer`. |
 | Provider lifecycle, command registration, or editor integration | `npm run check`, `npm test`, and `npm run test:extension`. |
-| Packaging or release contents | `npx @vscode/vsce ls --tree`. |
+| Packaging or release contents | `npx @vscode/vsce ls --tree` and [channel checks](docs/development.md#verify-the-packages) for the builds in scope. |
 | Vendored PDF.js update | Follow every check and manual test under **PDF.js vendoring**. |
 
 `npm run check` performs a clean build, TypeScript checks, and ESLint. Review
@@ -48,9 +50,10 @@ the regenerated assets alongside their source changes.
 - From the extension repository, press `F5` to launch the Extension Development
   Host with the proposal enabled. See [Manual checks](docs/development.md#manual-checks)
   for the local fixture workspace and fresh-checkout instructions.
-- `npm run test:extension` covers activation, command registration, the ordinary
-  custom-editor lifecycle and, with the proposal enabled, opening both diff sides.
-  Verify the Source Control workflow manually.
+- `npm run test:extension` covers activation, commands, the default PDF editor,
+  opening the built-in preview when available, and the editor lifecycle.
+  With the proposal enabled it opens both sides using `vscode.diff`. Verify
+  Source Control clicks separately, including single-reader opens.
 - For PDF diff changes, manually verify unstaged and staged revisions, added and
   deleted PDFs, highlight toggling, previous/next navigation, synchronized
   scrolling, reload, and closing either side.
@@ -89,6 +92,8 @@ the regenerated assets alongside their source changes.
 
 - Do not change the extension version, release channel, Preview designation, or
   `CHANGELOG.md` unless the task includes release preparation.
+- Follow [Build and release](docs/development.md#build-and-release) for
+  changelog entries, channel packaging and verification after publication.
 - Inspect release contents with `npx @vscode/vsce ls --tree` before packaging.
 - Follow [Release naming](docs/development.md#release-naming). Use the exact
   tag as the GitHub Release title, with `vX.Y.Z` for stable and
@@ -97,7 +102,7 @@ the regenerated assets alongside their source changes.
 - Follow [Release notes](docs/development.md#release-notes) for release bodies.
   Use **Changes**, **Installation** and **Links** in that order, with
   version-specific content and installation instructions verified against the
-  published package.
+  actual VSIX. Check that linked changelog entries exist at the tagged commit.
 - Showcase images excluded by `.vscodeignore` must use stable GitHub-hosted URLs
   in `README.md` so they render from the packaged extension page.
 - Keep source, tests, manual fixtures, repository guidance, and local test-host

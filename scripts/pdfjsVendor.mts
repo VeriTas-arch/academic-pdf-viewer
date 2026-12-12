@@ -335,9 +335,11 @@ async function verifyVendorTree(root: string, metadata: VendorMetadata): Promise
         }
     }
     if (metadata.excludeSourceMaps) {
-        const sourceMap = (await listFiles(root)).find(path => path.endsWith('.map'));
+        const entries = await readdir(root, { recursive: true, withFileTypes: true });
+        const sourceMap = entries.find(entry => entry.isFile() && entry.name.endsWith('.map'));
         if (sourceMap) {
-            throw new Error(`Excluded PDF.js source map is present: ${sourceMap}`);
+            const path = relative(root, join(sourceMap.parentPath, sourceMap.name));
+            throw new Error(`Excluded PDF.js source map is present: ${toPortablePath(path)}`);
         }
     }
 
@@ -404,26 +406,6 @@ async function applyStagedUpdate(
         }
         throw new Error(`Could not apply the staged PDF.js update: ${getErrorMessage(error)}`);
     }
-}
-
-async function listFiles(root: string): Promise<string[]> {
-    const files: string[] = [];
-    const queue = [root];
-    while (queue.length > 0) {
-        const directory = queue.pop();
-        if (!directory) {
-            break;
-        }
-        for (const entry of await readdir(directory, { withFileTypes: true })) {
-            const absolutePath = join(directory, entry.name);
-            if (entry.isDirectory()) {
-                queue.push(absolutePath);
-            } else if (entry.isFile()) {
-                files.push(toPortablePath(relative(root, absolutePath)));
-            }
-        }
-    }
-    return files;
 }
 
 async function pathExists(path: string): Promise<boolean> {

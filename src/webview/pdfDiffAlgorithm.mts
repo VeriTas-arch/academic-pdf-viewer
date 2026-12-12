@@ -84,15 +84,15 @@ export interface TextToken extends PixelRegion {
     text: string;
 }
 
-export interface TextDiffChangeSide {
-    regions: PixelRegion[];
+export interface TextDiffChangeSide<Region extends PixelRegion = PixelRegion> {
+    regions: Region[];
 }
 
-export interface TextDiffChange {
+export interface TextDiffChange<Region extends PixelRegion = PixelRegion> {
     id: string;
     kind: DiffChangeKind;
-    original?: TextDiffChangeSide;
-    modified?: TextDiffChangeSide;
+    original?: TextDiffChangeSide<Region>;
+    modified?: TextDiffChangeSide<Region>;
     strategy: "text";
 }
 
@@ -283,7 +283,7 @@ function normalizedRegionsShareTextLine(first: DiffRegion, second: DiffRegion): 
 export function compareTextTokenChanges(
     original: TextToken[],
     modified: TextToken[]
-): TextDiffChange[] | null {
+): TextDiffChange<TextToken>[] | null {
     if (original.length > maximumTextTokensPerPage || modified.length > maximumTextTokensPerPage) {
         return null;
     }
@@ -530,9 +530,9 @@ function textMatchDirections(original: TextToken[], modified: TextToken[]) {
 
 function createTextChange(
     index: number,
-    originalRegions: PixelRegion[],
-    modifiedRegions: PixelRegion[]
-): TextDiffChange {
+    originalRegions: TextToken[],
+    modifiedRegions: TextToken[]
+): TextDiffChange<TextToken> {
     return {
         id: `text-${index + 1}`,
         kind: originalRegions.length === 0

@@ -1,11 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { runTests } from '@vscode/test-electron';
 
-const testDirectory = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(testDirectory, '..', '..');
+const root = path.resolve(import.meta.dirname, '..', '..');
 const extensionDevelopmentPath = path.resolve(process.argv[2] ?? root);
 const manifest = JSON.parse(await fs.readFile(path.join(extensionDevelopmentPath, 'package.json'), 'utf8'));
 const cacheDirectory = path.join(root, '.vscode-test');
@@ -36,19 +34,16 @@ try {
     }, null, 4) + '\n');
     console.log(`Test run data: ${runDirectory}`);
     await runTests({
-        version: '1.134.0',
+        version: '1.150.0',
         vscodeExecutablePath: process.env.VSCODE_EXECUTABLE,
         cachePath: cacheDirectory,
         extensionDevelopmentPath,
-        extensionTestsPath: path.join(testDirectory, 'suite.cjs'),
+        extensionTestsPath: path.join(import.meta.dirname, 'suite.cjs'),
         launchArgs: [
             workspaceDirectory,
             `--user-data-dir=${userDataDirectory}`,
             `--extensions-dir=${extensionsDirectory}`,
             '--disable-extensions',
-            '--disable-workspace-trust',
-            '--skip-release-notes',
-            '--skip-welcome',
             ...(manifest.enabledApiProposals?.includes('customEditorDiffs')
                 ? ['--enable-proposed-api=ovolab-veritas.academic-pdf-viewer']
                 : []),

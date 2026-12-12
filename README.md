@@ -32,10 +32,10 @@ Hold <kbd>Ctrl</kbd> and hover over an internal link to preview its destination.
 
 ## Install and start reading
 
-- **Stable** includes the reader and reference previews. [Install from the VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=ovolab-veritas.academic-pdf-viewer).
-- **Beta** adds side-by-side comparison of PDF revisions in Git. [Install the Beta](./docs/user-guide.md#install-the-beta).
+- **Stable** includes the reader and reference previews for VS Code 1.134 or later. [Install from the VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=ovolab-veritas.academic-pdf-viewer).
+- **Beta** adds side-by-side Git comparisons. [Install the GitHub Beta and restart VS Code with Proposed API access](./docs/user-guide.md#install-the-beta).
 
-Open a PDF in VS Code. If it opens in another viewer, right-click its tab and choose **Reopen Editor With...** → **Academic PDF Viewer**.
+Open a PDF in VS Code. If it opens in another viewer, right-click its tab and choose **Reopen Editor With… → Academic PDF Viewer**.
 
 ## Reading tools
 
@@ -50,7 +50,7 @@ The reader displays existing annotations and filled forms in read-only mode.
 
 ## Review PDF revisions <sup>Beta</sup>
 
-Open a changed or staged PDF from Source Control. The two revisions scroll together as you move between highlighted changes. [Guide to reviewing PDF changes](./docs/user-guide.md#compare-pdf-revisions-in-beta)
+Open a modified PDF under **Changes** or **Staged Changes** in Source Control. The two revisions scroll together. Choose **PDF Diff: Show Highlights** to see what changed. [Learn how Git opens modified, added, and deleted PDFs](./docs/user-guide.md#compare-pdf-revisions-in-beta).
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/VeriTas-arch/academic-pdf-viewer/main/image/git_diff.png">
@@ -62,4 +62,4 @@ Open a changed or staged PDF from Source Control. The two revisions scroll toget
 
 **Reader** &nbsp; [User guide](./docs/user-guide.md) · [Keyboard shortcuts](./docs/user-guide.md#shortcuts-and-commands) · [Settings](./docs/user-guide.md#settings)
 
-**Project** &nbsp; [Development guide](./docs/development.md) · [Release notes](./CHANGELOG.md) · [GitHub Releases](https://github.com/VeriTas-arch/academic-pdf-viewer/releases)
+**Project** &nbsp; [Development guide](./docs/development.md) · [Changelog](./CHANGELOG.md) · [GitHub Releases](https://github.com/VeriTas-arch/academic-pdf-viewer/releases)

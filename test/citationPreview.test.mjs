@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { collectNearbyLinesFromRows, extractPreviewText } from "../assets/academic/citationPreviewLines.mjs";
-import { CitationPreviewDocument } from "../assets/academic/citationPreviewDocument.mjs";
+import { preparePageExcerpts } from "../src/webview/citationPreviewLines.mts";
+import { CitationPreviewDocument } from "../src/webview/citationPreviewDocument.mts";
 
 test("named citation lookups coalesce, retry a worker failure, and belong to a single PDF", async () => {
     const calls = [];
@@ -27,37 +27,25 @@ test("named citation lookups coalesce, retry a worker failure, and belong to a s
     assert.deepEqual(await next.resolveDestination(name), { pageNumber: 9, name, pdfX: null, pdfY: null });
 });
 
-test("same-height destinations select their own column and skip the running header", () => {
-    const rows = [
-        { text: "Header", x: 20, y: 35, width: 340 },
-        { text: "Left entry", x: 30, y: 60, width: 140 },
-        { text: "Right entry", x: 190, y: 61, width: 150 },
-        { text: "Left continuation", x: 40, y: 72, width: 130 },
-        { text: "Right continuation", x: 200, y: 73, width: 140 }
-    ];
-    const textAt = targetX => collectNearbyLinesFromRows(rows, 54, { textRadiusPx: 90, targetX });
-    assert.deepEqual(textAt(25), ["Left entry", "Left continuation"]);
-    assert.deepEqual(textAt(185), ["Right entry", "Right continuation"]);
-});
-
-test("collectNearbyLinesFromRows keeps fallback behavior at 40-row cap and 4-line return", () => {
-    const rows = Array.from({ length: 80 }, (_, index) => ({
-        text: `token-${index + 1}`,
-        x: index % 10,
-        y: Math.floor(index / 10) * 10
-    }));
-
-    const lines = collectNearbyLinesFromRows(rows, 10000, {
-        textRadiusPx: 10
-    });
-    assert.equal(lines.length, 4);
-    assert.equal(lines[0].startsWith("token-41 "), true);
-    assert.equal(lines[3].endsWith(" token-80"), true);
-    assert.equal(lines.join(" ").includes("token-40"), false);
-});
-
 const run = (text, x, y, width, height = 10) => ({ text, x, y, width, height });
-const preview = (runs, y, x, name) => extractPreviewText(runs, y, { textRadiusPx: 90, targetX: x }, name);
+const preview = (runs, y, x, name) => preparePageExcerpts(runs)({ x, y }, name);
+
+test("same-height destinations select their own column and skip the running header", () => {
+    const textAt = preparePageExcerpts([
+        run("Header", 20, 35, 340),
+        run("Left entry", 30, 60, 140), run("Right entry", 190, 61, 150),
+        run("Left continuation", 40, 72, 130), run("Right continuation", 200, 73, 140)
+    ]);
+    assert.equal(textAt({ x: 25, y: 54 }), "Left entry Left continuation");
+    assert.equal(textAt({ x: 185, y: 54 }), "Right entry Right continuation");
+});
+
+test("fallback text uses the closest 40 rows and returns at most four lines", () => {
+    const rows = Array.from({ length: 80 }, (_, i) => run("token-" + (i + 1), i % 10 * 10, Math.floor(i / 10) * 10, 6));
+    const textAt = preparePageExcerpts(rows);
+    assert.equal(textAt({ x: null, y: 10000 }), rows.slice(40).map(row => row.text).join(" "));
+    assert.equal(textAt({ x: null, y: null }), rows.slice(0, 40).map(row => row.text).join(" "));
+});
 
 test("a numbered bibliography excerpt excludes manuscript line numbers and the next reference", () => {
     // Baselines, margin and font changes follow reference [9] on the sample manuscript's page 10.

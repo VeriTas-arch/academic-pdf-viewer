@@ -81,7 +81,7 @@ function getSyncTexTextHint(event, pageView) {
 }
 /** Resolves the PDF position under a pointer event. */
 function getSyncTexPointer(event) {
-    const viewer = window.academicPdfJsAdapter.getViewer();
+    const viewer = window.PDFViewerApplication?.pdfViewer;
     if (!viewer || isInteractivePointerTarget(event.target)) {
         return undefined;
     }

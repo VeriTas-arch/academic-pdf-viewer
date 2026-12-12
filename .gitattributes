@@ -1,6 +1,9 @@
 # Preserve whitespace in upstream PDF.js assets and license texts.
-assets/pdfviewer/lib/** -whitespace
+assets/pdfviewer/lib/** -whitespace linguist-vendored
 # This stylesheet is maintained by the extension.
-assets/pdfviewer/lib/pdf.css !whitespace
+assets/pdfviewer/lib/pdf.css !whitespace -linguist-vendored
+# Webview and shared protocol build output.
+assets/academic/** linguist-generated
+assets/shared/protocol.js linguist-generated
 # The updater applies this patch to the official LF-formatted archive.
 scripts/pdfjs-reader.patch text eol=lf

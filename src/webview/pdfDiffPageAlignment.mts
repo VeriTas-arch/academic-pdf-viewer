@@ -1,4 +1,4 @@
-import { getOrLoadRecentEntry } from "./recentEntries.mjs";
+import { getOrLoadRecentEntry } from "./recentEntries.mts";
 
 type Side = "original" | "modified";
 
@@ -12,11 +12,15 @@ export class PageAlignment {
     private pending?: Promise<void>;
     private stopped = false;
 
-    constructor(
-        private readonly counts: Record<Side, number>,
-        private readonly read: (side: Side, page: number) => Promise<string>,
-        private readonly removed: (from: number, to: number) => void
-    ) {}
+    private readonly counts: Record<Side, number>;
+    private readonly read: (side: Side, page: number) => Promise<string>;
+    private readonly removed: (from: number, to: number) => void;
+
+    constructor(counts: Record<Side, number>, read: PageAlignment["read"], removed: PageAlignment["removed"]) {
+        this.counts = counts;
+        this.read = read;
+        this.removed = removed;
+    }
 
     stop(): void {
         this.stopped = true;

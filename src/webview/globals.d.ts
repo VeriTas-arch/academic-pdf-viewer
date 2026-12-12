@@ -200,29 +200,6 @@ interface AcademicSidebarState {
     isOpen: boolean;
 }
 
-interface AcademicPdfJsAdapter {
-    whenInitialized(): Promise<PdfJsApplication>;
-    readonly documentOptions: Readonly<Record<string, unknown>>;
-    canvasAnnotationMode(annotations?: PdfJsAnnotation[]): number;
-    getApplication(): PdfJsApplication | null;
-    getViewer(): PdfJsViewer | null;
-    scaleLinkBorders(pageView: PdfJsPageView): void;
-    getPdfLocation(viewer: PdfJsViewer): PdfJsLocation;
-    setDocumentFingerprint(document: PdfJsDocument, fingerprint: string): boolean;
-    coordinateHistoryWrites(application: PdfJsApplication): void;
-    captureFindState(application: PdfJsApplication): AcademicFindState;
-    repeatFind(application: PdfJsApplication, previous: boolean): void;
-    readonly restoringFindMatch: boolean;
-    restoreFindState(application: PdfJsApplication, state: AcademicFindState): void;
-    getSidebarState(): AcademicSidebarState | null;
-    setSidebarView(view: AcademicSidebarView): boolean;
-    restoreSidebarState(state: AcademicSidebarState): boolean;
-    interceptPageNumberChanges(
-        viewer: PdfJsViewer,
-        beforeChange: (pageNumber: number, resetCurrentPageView: boolean) => void
-    ): boolean;
-}
-
 type AcademicViewerConfiguration = Partial<import("../shared/protocol").ReaderOptions> & {
     language: string;
     cMapUrl: string;
@@ -233,9 +210,13 @@ type AcademicViewerConfiguration = Partial<import("../shared/protocol").ReaderOp
     workerSrc: string;
 };
 
+interface WindowEventMap {
+    "academic-pdf-viewer-ready": CustomEvent;
+    "academic-pdf-document-loaded": CustomEvent<{ loadId: number; fingerprint: string; available: boolean }>;
+    "academic-pdf-wheel-zoom": CustomEvent;
+}
+
 interface Window {
-    academicViewerConfiguration: AcademicViewerConfiguration;
-    academicPdfJsAdapter: AcademicPdfJsAdapter;
     PDFViewerApplication: PdfJsApplication;
     PDFViewerApplicationOptions?: PdfJsViewerOptions;
 }

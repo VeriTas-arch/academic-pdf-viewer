@@ -6,7 +6,6 @@ import {
     isSidebarView,
     isWebviewToExtensionMessage,
     normalizeLinkPreviewResolutionScale,
-    sanitizePdfDiffChanges,
     type CopyMode,
     type DiffNavigationDirection,
     type ExtensionToWebviewMessage,
@@ -20,8 +19,9 @@ import {
     type WebviewToExtensionMessage,
 } from '../shared/protocol';
 import { preparePdfData, readPdfData, throwIfCancellationRequested } from './pdfDataSource';
-import { PdfDocument, toArrayBuffer } from './pdfDocument';
-import { PdfPanel, type DiffPairSession } from './pdfPanel';
+import { DiffPairSession } from './pdfDiffSession';
+import { PdfDocument } from './pdfDocument';
+import { PdfPanel } from './pdfPanel';
 import { assertPdfDiffPairSize } from './pdfSizeLimits';
 import { readViewerHtml, renderViewerHtml } from './viewerHtml';
 
@@ -38,7 +38,6 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
     private readonly panels = new Set<PdfPanel>();
     private readonly fileWatches = new Map<PdfDocument, vscode.Disposable & { cancelPending(): void }>();
     private readonly navigationKeyLocks = new Map<NavigationDirection, ReturnType<typeof setTimeout>>();
-    private nextDiffSessionId = 1;
     private nextDocumentLoadId = 1;
     private lastParagraphCopyRequest = 0;
     private nextSyncTexRequestId = 1;
@@ -122,15 +121,16 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
             if (generation !== revision || !source.size) {
                 return;
             }
-            const needsBuffer = readers().some(panel => panel.view.visible && panel.startingDocument && !panel.usesRangeReads(source.size));
+            const needsBuffer = readers().some(panel => panel.view.visible && panel.loadId !== undefined && !panel.usesRangeReads(source.size));
             const data = needsBuffer ? await readPdfData(uri, undefined, source) : undefined;
             if (generation !== revision || data?.length === 0) {
                 return;
             }
-            const visible = readers().filter(panel => panel.view.visible && panel.startingDocument);
+            const visible = readers().filter(panel => panel.view.visible && panel.loadId !== undefined);
             document.replaceBuffer({ source, data });
             const loadId = this.beginDocumentLoad(visible);
             await Promise.all(visible.map(panel => panel.postDocument(loadId, true)));
+            this.updateZoomStatus();
         };
         const schedule = (changed: vscode.Uri) => {
             if (changed.toString() !== uri.toString()) {
@@ -191,13 +191,10 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                     this.setActivePanel(panel);
                 } else {
                     panel.pendingSyncTexContextMenu = undefined;
+                    this.updateZoomStatus();
                 }
-                this.updateZoomStatus();
                 if (!view.visible) {
-                    panel.ready = false;
-                    panel.startingDocument = false;
-                    panel.closeRanges();
-                    panel.cancelPostedSyncTexForward();
+                    panel.hide();
                 }
             }),
             view.webview.onDidReceiveMessage((message: unknown) => {
@@ -248,101 +245,23 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         ]);
         throwIfCancellationRequested(token);
         assertPdfDiffPairSize(originalData.byteLength, modifiedData.byteLength);
-        const original = new PdfPanel(panels.original, documents.original);
-        const modified = new PdfPanel(panels.modified, documents.modified);
-        // A reader for the same URI may reload while this comparison stays on its revisions.
-        original.diffData = originalData;
-        modified.diffData = modifiedData;
-        const session: DiffPairSession = { original, modified, highlightsEnabled: false };
-        original.diff = modified.diff = session;
+        const original = new PdfPanel(panels.original, documents.original, originalData);
+        const modified = new PdfPanel(panels.modified, documents.modified, modifiedData);
+        original.diff = modified.diff = new DiffPairSession(original, modified, () => {
+            this.refreshDiffContext();
+            this.updateZoomStatus();
+        });
         this.attachPanels([original, modified], token);
         this.refreshDiffContext();
     }
 
     async setDiffHighlights(enabled?: boolean): Promise<boolean | undefined> {
-        const session = this.activePanel?.diff;
-        if (!session) {
-            return undefined;
-        }
-        return this.setDiffHighlightsForSession(
-            session,
-            enabled ?? !session.highlightsEnabled,
-        );
-    }
-
-    private async setDiffHighlightsForSession(
-        session: DiffPairSession,
-        enabled: boolean,
-    ): Promise<boolean | undefined> {
-        const { modified, original } = session;
-        const originalDocument = original.document, modifiedDocument = modified.document;
-        if (!this.isCurrentDiffPair(session) || !original.diffData) {
-            return undefined;
-        }
-
-        const sessionId = this.beginDiffSession(session);
-        const disableMessage = { type: 'diff.setEnabled', enabled: false, sessionId } as const;
-        let originalMessage: ExtensionToWebviewMessage = disableMessage;
-        let modifiedMessage: ExtensionToWebviewMessage = disableMessage;
-        if (enabled) {
-            const enableMessage = { type: 'diff.setEnabled', enabled: true, sessionId } as const;
-            const deleted = modifiedDocument.isMissingRevision;
-            originalMessage = {
-                ...enableMessage, role: 'original', allPagesChanged: deleted && original.diffData.byteLength > 0,
-            };
-            modifiedMessage = deleted
-                ? { ...enableMessage, role: 'modified', modifiedIsMissingRevision: true }
-                : {
-                    ...enableMessage, role: 'modified', modifiedIsMissingRevision: false,
-                    originalIsMissingRevision: originalDocument.isMissingRevision,
-                    originalData: toArrayBuffer(original.diffData),
-                };
-        }
-        const delivery = await Promise.allSettled([
-            original.view.webview.postMessage(originalMessage),
-            modified.view.webview.postMessage(modifiedMessage),
-        ]);
-        if (session.sessionId !== sessionId) {
-            return session.highlightsEnabled;
-        }
-        if (!this.isCurrentDiffPair(session)
-            || delivery.some(result => result.status !== 'fulfilled' || !result.value)) {
-            await Promise.allSettled([
-                original.view.webview.postMessage(disableMessage),
-                modified.view.webview.postMessage(disableMessage),
-            ]);
-            if (session.sessionId === sessionId) {
-                session.highlightsEnabled = false;
-                this.refreshDiffContext();
-            }
-            const failure = delivery.find(result => result.status === 'rejected');
-            if (failure) {
-                throw failure.reason;
-            }
-            return undefined;
-        }
-
-        session.highlightsEnabled = enabled;
-        this.refreshDiffContext();
-        return enabled;
+        return this.activePanel?.diff?.setHighlights(enabled);
     }
 
     navigateDiffChange(direction: DiffNavigationDirection): boolean {
         const panel = this.activePanel;
-        const session = panel?.diff;
-        const sessionId = session?.sessionId;
-        if (!panel
-            || !session
-            || sessionId === undefined
-            || !session.highlightsEnabled) {
-            return false;
-        }
-        (session.navigationPanel ?? panel).notify({
-            type: 'diff.navigate',
-            sessionId,
-            direction,
-        });
-        return true;
+        return panel?.diff?.navigate(panel, direction) ?? false;
     }
 
     /** Queues a forward SyncTeX location for the best matching PDF editor panel. */
@@ -370,21 +289,19 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
     }
 
     navigate(direction: NavigationDirection): void {
-        const locked = this.navigationKeyLocks.has(direction);
-        this.armNavigationKeyFallbackRelease(direction);
-        const panel = this.activePanel;
-        if (locked || !panel) {
-            return;
+        const previous = this.navigationKeyLocks.get(direction);
+        clearTimeout(previous);
+        this.navigationKeyLocks.set(direction, setTimeout(() => {
+            this.navigationKeyLocks.delete(direction);
+        }, PdfEditorProvider.navigationKeyFallbackReleaseMs));
+        if (!previous) {
+            this.activePanel?.notify({ type: direction === 'back' ? 'navigation.back' : 'navigation.forward' });
         }
-        panel.notify({
-            type: direction === 'back' ? 'navigation.back' : 'navigation.forward',
-        });
     }
 
     copyAsParagraph(): void {
-        const active = this.activePanel;
-        const panel = active?.diff?.navigationPanel ?? active;
-        if (panel?.view.visible && panel.postedDocumentLoadId) {
+        const panel = this.readingPanel;
+        if (panel?.view.visible && panel.readyLoadId) {
             panel.paragraphCopyRequest = ++this.lastParagraphCopyRequest;
             panel.notify({ type: 'selection.copyParagraph', requestId: panel.paragraphCopyRequest });
         }
@@ -407,14 +324,14 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         if (!panel?.view.visible) {
             return;
         }
-        const loadId = panel.latestDocumentLoadId;
+        const loadId = panel.loadId;
         const options: { label: string; zoom: ReaderZoom }[] = [
             { label: 'Automatic', zoom: 'auto' }, { label: 'Page Width', zoom: 'page-width' },
             { label: 'Page Fit', zoom: 'page-fit' },
             ...[50, 75, 100, 125, 150, 200, 300, 400].map(percent => ({ label: `${percent}%`, zoom: percent / 100 })),
         ];
         const selected = await vscode.window.showQuickPick(options, { placeHolder: 'Select PDF zoom' });
-        if (selected && this.readingPanel === panel && panel.view.visible && panel.latestDocumentLoadId === loadId) {
+        if (selected && this.readingPanel === panel && panel.view.visible && panel.loadId === loadId) {
             panel.notify({ type: 'reader.setZoom', zoom: selected.zoom });
         }
     }
@@ -437,60 +354,55 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
 
         const session = panel.diff;
         const reloadPanels = session ? [session.original, session.modified] : [panel];
+        // The first webview request starts the load once its listener is installed.
+        if (reloadPanels.some(view => view.view.visible && view.loadId === undefined)) {
+            return;
+        }
         if (!session) {
             this.fileWatches.get(panel.document)?.cancelPending();
         }
-        const loadId = this.beginDocumentLoad(reloadPanels);
         const cancellation = new vscode.CancellationTokenSource();
-        for (const view of reloadPanels) {
-            view.reloadCancellation = cancellation;
-        }
+        const loadId = this.beginDocumentLoad(reloadPanels, cancellation);
 
         try {
             const prepared = await Promise.all(reloadPanels.map(async ({ document }) => ({
                 document, source: await preparePdfData(document.uri, cancellation.token),
             })));
-            if (!this.isCurrentDocumentLoad(reloadPanels, loadId)) {
-                return;
-            }
-            if (prepared.length === 2) {
-                throwIfCancellationRequested(cancellation.token);
+            throwIfCancellationRequested(cancellation.token);
+            if (session) {
                 assertPdfDiffPairSize(prepared[0].source.size, prepared[1].source.size);
             } else if (panel.usesRangeReads(prepared[0].source.size)) {
-                await panel.postDocument(loadId, true, prepared[0].source.size);
+                await panel.postDocument(loadId, true, { size: prepared[0].source.size });
                 return;
             }
             const loaded = await Promise.all(prepared.map(async view => ({
                 ...view, data: await readPdfData(view.document.uri, cancellation.token, view.source),
             })));
-            if (!this.isCurrentDocumentLoad(reloadPanels, loadId)) {
-                return;
-            }
+            throwIfCancellationRequested(cancellation.token);
             if (session) {
                 assertPdfDiffPairSize(loaded[0].data.byteLength, loaded[1].data.byteLength);
-                this.beginDiffSession(session);
-                session.original.diffData = loaded[0].data;
-                session.modified.diffData = loaded[1].data;
             }
             for (const entry of loaded) {
                 entry.document.replaceBuffer(entry);
             }
-            await Promise.all(reloadPanels.map(view => view.postDocument(loadId, true)));
-            if (session?.highlightsEnabled && this.isCurrentDocumentLoad(reloadPanels, loadId)) {
-                await this.setDiffHighlightsForSession(session, true);
+            if (session) {
+                await session.reload(loadId, loaded[0].data, loaded[1].data);
+            } else {
+                await panel.postDocument(loadId, true);
             }
         } catch (error) {
-            if (!this.isCurrentDocumentLoad(reloadPanels, loadId)) {
-                return;
+            for (const view of reloadPanels) {
+                view.resumePostedDocument(loadId);
             }
-            const detail = error instanceof Error ? error.message : String(error);
-            void vscode.window.showErrorMessage(`Unable to reload PDF: ${detail}`);
+            if (!cancellation.token.isCancellationRequested) {
+                const detail = error instanceof Error ? error.message : String(error);
+                void vscode.window.showErrorMessage(`Unable to reload PDF: ${detail}`);
+            }
         } finally {
+            this.updateZoomStatus();
             cancellation.cancel();
             for (const reloadPanel of reloadPanels) {
-                if (reloadPanel.reloadCancellation === cancellation) {
-                    reloadPanel.reloadCancellation = undefined;
-                }
+                reloadPanel.finishReload(cancellation);
             }
             cancellation.dispose();
         }
@@ -559,38 +471,43 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         }
         const { document } = panel;
         if (message.type === 'reader.scale') {
-            if (panel.latestDocumentLoadId === message.loadId) {
+            if (panel.loadId === message.loadId) {
                 panel.scale = message.scale;
                 if (panel === this.readingPanel) {
                     this.updateZoomStatus();
                 }
             }
         } else if (message.type === 'webview.ready' || message.type === 'webview.requestDocument') {
+            if (!panel.view.visible) {
+                return;
+            }
             if (message.type === 'webview.ready') {
-                panel.ready = true;
-                panel.pendingSyncTexContextMenu = undefined;
                 panel.notify(this.getNavigationConfiguration());
+                panel.notify(this.getLinkPreviewConfiguration(document.uri));
                 panel.notify({ type: 'selection.configure', copyMode: this.getCopyMode() });
                 panel.notify({ type: 'synctex.configure', mode: this.getSyncTexMode(document.uri) });
-                panel.postPendingSyncTexForward();
+                panel.markReady();
             } else if (panel.diff) {
                 return;
             }
-            if (panel.startingDocument) {
+            if (panel.loadId !== undefined) {
                 return;
             }
-            panel.startingDocument = true;
-            if (!panel.diff && panel.view.active && panel.view.visible) {
+            if (!panel.diff && panel.view.active) {
                 // Reopen Editor With can leave focus on the workbench. Hand it back before sending the PDF.
                 panel.view.reveal(panel.view.viewColumn, false);
             }
             const loadId = this.beginDocumentLoad([panel]);
             void panel.postDocument(loadId, false).then(
-                () => this.restoreDiffHighlights(panel, loadId).catch(error => {
-                    console.error('Could not restore PDF diff highlights.', error);
-                }),
+                () => {
+                    if (panel.readyLoadId === loadId) {
+                        void panel.diff?.restoreHighlights().catch(error => {
+                            console.error('Could not restore PDF diff highlights.', error);
+                        });
+                    }
+                },
                 error => {
-                    if (panel.latestDocumentLoadId === loadId) {
+                    if (panel.loadId === loadId) {
                         console.error('Could not open the PDF.', error);
                         panel.notify({ type: 'document.loadError', loadId });
                     }
@@ -611,12 +528,9 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
             panel.closeRanges(message.loadId);
         } else if (message.type === 'synctex.forwardResult') {
             const pending = panel.pendingSyncTexForward;
-            if (!pending
-                || pending.requestId !== message.requestId
-                || pending.postedLoadId !== message.loadId) {
-                return;
+            if (pending?.requestId === message.requestId && pending.postedLoadId === message.loadId) {
+                panel.pendingSyncTexForward = undefined;
             }
-            panel.pendingSyncTexForward = undefined;
         } else if (message.type === 'synctex.inverseClear') {
             panel.pendingSyncTexContextMenu = undefined;
         } else if (message.type === 'synctex.inverse') {
@@ -636,40 +550,9 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
             } else {
                 this.inverseSyncTexEmitter.fire(event);
             }
-        } else if (message.type === 'diff.requestAlignment') {
-            const session = panel.diff;
-            if (session?.modified === panel && session.original.diffData
-                && panel.readyLoadId === message.loadId
-                && session.alignmentLoadId !== message.loadId) {
-                session.alignmentLoadId = message.loadId;
-                panel.notify({ type: 'diff.alignmentSource', loadId: message.loadId, data: toArrayBuffer(session.original.diffData) });
-            }
-        } else if (message.type === 'diff.focus') {
-            const session = panel.diff;
-            if (session && panel.view.visible && panel.postedDocumentLoadId === message.loadId) {
-                session.navigationPanel = panel;
-                this.updateZoomStatus();
-            }
-        } else if (message.type === 'diff.scroll') {
-            if (panel.readyLoadId !== message.loadId) {
-                return;
-            }
-            const session = panel.diff;
-            const targetPanel = session && panel === session.modified
-                ? session.original
-                : session?.modified;
-            const targetLoadId = targetPanel?.readyLoadId;
-            if (targetPanel && targetLoadId !== undefined) {
-                targetPanel.notify({
-                    type: 'diff.applyScroll',
-                    loadId: targetLoadId,
-                    pageNumber: message.pageNumber,
-                    pageRatio: message.pageRatio,
-                    documentRatio: message.documentRatio,
-                });
-            }
         } else if (message.type === 'navigation.keyUp') {
-            this.releaseNavigationKeyLock(message.direction);
+            clearTimeout(this.navigationKeyLocks.get(message.direction));
+            this.navigationKeyLocks.delete(message.direction);
         } else if (message.type === 'workbench.openFile' || message.type === 'workbench.quickOpen'
             || message.type === 'workbench.showCommands') {
             const command = workbenchCommands[message.type];
@@ -677,82 +560,15 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                 console.error(`Could not run ${command}.`, error);
             });
         } else {
-            this.handleDiffSessionMessage(panel, message);
+            panel.diff?.receive(panel, message);
         }
-    }
-
-    private handleDiffSessionMessage(panel: PdfPanel, message: Extract<WebviewToExtensionMessage, { sessionId: number }>): void {
-        const session = panel.diff;
-        const { sessionId } = message;
-        if (!session || session.sessionId !== sessionId) {
-            return;
-        }
-        if (message.type === 'diff.navigationRequest') {
-            if (panel === session.original) {
-                const { requestId, direction, startPage } = message;
-                session.modified.notify({ type: 'diff.scanForChange', sessionId, requestId, direction, startPage });
-            }
-            return;
-        }
-        if (panel !== session.modified) {
-            return;
-        }
-        const original = session.original;
-        switch (message.type) {
-            case 'diff.failed':
-                void this.setDiffHighlightsForSession(session, false).catch(error => {
-                    console.error('Could not disable PDF diff highlights.', error);
-                });
-                void vscode.window.showErrorMessage('Unable to compare the PDF revisions. PDF diff highlights were disabled.');
-                break;
-            case 'diff.pageResult':
-                original.notify({ type: 'diff.applyPage', sessionId, pageNumber: message.pageNumber,
-                    changes: sanitizePdfDiffChanges(message.originalChanges) });
-                break;
-            case 'diff.removedPageRange':
-                original.notify({ type: 'diff.setRemovedPageRange', sessionId, fromPage: message.fromPage, toPage: message.toPage });
-                break;
-            case 'diff.scanStatus':
-                original.notify({ type: 'diff.scanStatus', sessionId, requestId: message.requestId, status: message.status });
-                break;
-            case 'diff.navigationResult':
-                original.notify({ type: 'diff.revealChange', sessionId, requestId: message.requestId,
-                    pageNumber: message.pageNumber, index: message.index, changes: sanitizePdfDiffChanges(message.changes) });
-                break;
-        }
-    }
-
-    private async restoreDiffHighlights(panel: PdfPanel, loadId: number): Promise<void> {
-        if (panel.latestDocumentLoadId !== loadId) {
-            return;
-        }
-        const session = panel.diff;
-        if (!session?.highlightsEnabled) {
-            return;
-        }
-        const originalId = session.original.readyLoadId;
-        const modifiedId = session.modified.readyLoadId;
-        if (originalId === undefined || modifiedId === undefined
-            || (session.restoredLoadIds?.[0] === originalId && session.restoredLoadIds[1] === modifiedId)) {
-            return;
-        }
-        session.restoredLoadIds = [originalId, modifiedId];
-        await this.setDiffHighlightsForSession(session, true);
     }
 
     private detachPanel(panel: PdfPanel): void {
         if (!this.panels.delete(panel)) {
             return;
         }
-        const session = panel.diff;
-        if (session) {
-            const other = panel === session.original ? session.modified : session.original;
-            other.notify({ type: 'diff.setEnabled', enabled: false, sessionId: this.beginDiffSession(session) });
-            other.diff = undefined;
-            other.diffData = undefined;
-            session.highlightsEnabled = false;
-            session.sessionId = undefined;
-        }
+        panel.diff?.detach(panel);
         panel.dispose();
         if (this.fileWatches.has(panel.document)) {
             this.updateFileWatch(panel.document);
@@ -764,28 +580,12 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         this.refreshDiffContext();
     }
 
-    private beginDiffSession(session: DiffPairSession): number {
-        session.alignmentLoadId = undefined;
-        const sessionId = this.nextDiffSessionId++;
-        session.sessionId = sessionId;
-        return sessionId;
-    }
-
-    private beginDocumentLoad(panels: PdfPanel[]): number {
+    private beginDocumentLoad(panels: PdfPanel[], cancellation?: vscode.CancellationTokenSource): number {
         const loadId = this.nextDocumentLoadId++;
         for (const panel of panels) {
-            panel.beginLoad(loadId);
+            panel.beginLoad(loadId, cancellation);
         }
-        this.updateZoomStatus();
         return loadId;
-    }
-
-    private isCurrentDocumentLoad(panels: PdfPanel[], loadId: number): boolean {
-        return panels.every(panel => panel.latestDocumentLoadId === loadId);
-    }
-
-    private isCurrentDiffPair(session: DiffPairSession): boolean {
-        return session.original.diff === session && session.modified.diff === session;
     }
 
     private findFallbackActivePanel(): PdfPanel | undefined {
@@ -826,28 +626,6 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                 });
             }
         }
-    }
-
-    private armNavigationKeyFallbackRelease(direction: NavigationDirection): void {
-        const existingTimer = this.navigationKeyLocks.get(direction);
-        if (existingTimer) {
-            clearTimeout(existingTimer);
-        }
-
-        const timer = setTimeout(() => {
-            this.navigationKeyLocks.delete(direction);
-        }, PdfEditorProvider.navigationKeyFallbackReleaseMs);
-        this.navigationKeyLocks.set(direction, timer);
-    }
-
-    private releaseNavigationKeyLock(direction: NavigationDirection): void {
-        const timer = this.navigationKeyLocks.get(direction);
-        if (!timer) {
-            return;
-        }
-
-        clearTimeout(timer);
-        this.navigationKeyLocks.delete(direction);
     }
 
     private getLinkPreviewConfiguration(documentUri: vscode.Uri) {

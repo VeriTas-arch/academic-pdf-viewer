@@ -31,15 +31,24 @@ async function run() {
     const viewType = extension.packageJSON.contributes.customEditors[0].viewType;
     const request = pdfUri => ({ type: 'synctex.forward', pdfUri: pdfUri.toString(), pageNumber: 1, x: 72, y: 72 });
 
-    await vscode.commands.executeCommand('vscode.openWith', original, viewType);
-    await waitFor(() => {
+    const builtInPreview = vscode.extensions.getExtension('vscode.pdf-preview');
+    console.log(`VS Code ${vscode.version}, built-in PDF preview ${builtInPreview ? 'present' : 'absent'}`);
+    const activeEditor = () => {
         const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
-        return input instanceof vscode.TabInputCustom && input.viewType === viewType;
-    }, 'the custom PDF editor');
+        return input instanceof vscode.TabInputCustom ? input.viewType : undefined;
+    };
+    await vscode.commands.executeCommand('vscode.open', original);
+    await waitFor(() => activeEditor() === viewType, 'Academic PDF Viewer as the default PDF editor');
     assert.equal(await vscode.commands.executeCommand('academicPdfViewer.tex.synctexForward', request(original)), true);
     await vscode.commands.executeCommand('academicPdfViewer.reload');
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     await waitFor(() => !api.tex.synctexForward(request(original)), 'the PDF editor to close');
+
+    if (builtInPreview) {
+        await vscode.commands.executeCommand('vscode.openWith', modified, 'vscode.pdfPreview');
+        await waitFor(() => activeEditor() === 'vscode.pdfPreview', 'the built-in PDF preview');
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    }
 
     if (proposed) {
         await vscode.commands.executeCommand('vscode.diff', original, modified, 'PDF diff smoke');

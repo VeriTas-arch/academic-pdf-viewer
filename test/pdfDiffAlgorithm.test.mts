@@ -9,6 +9,10 @@ import {
     maximumTextTokensPerPage,
     mergeTextAndRasterResults,
     nextDiffChangeIndex,
+    type PageDiffChange,
+    type PageDiffResult,
+    type RasterPage,
+    type TextToken,
 } from '../src/webview/pdfDiffAlgorithm.mts';
 
 test('retains behavior with long mostly unchanged front and back', () => {
@@ -34,7 +38,7 @@ test('falls back before matching pages above the semantic token limit', () => {
 });
 
 test('aligns repeated words consistently and accepts an exact half-page match', () => {
-    const compare = (a, b) => compareTextTokenChanges(Array.from(a, token), Array.from(b, token))
+    const compare = (a: string, b: string) => compareTextTokenChanges(Array.from(a, token), Array.from(b, token))
         ?.map(change => [change.kind, change.original?.regions.map(r => r.left), change.modified?.regions.map(r => r.left)]);
     assert.deepEqual(compare('ABAB', 'BABA'), [['insert', undefined, [0]], ['delete', [3], undefined]]);
     assert.deepEqual(compare('ABCD', 'ACXY'), [['delete', [1], undefined], ['replace', [3], [2, 3]]]);
@@ -68,7 +72,7 @@ test('selects diff changes without wrapping at page boundaries', () => {
 });
 
 test('scans diff pages on demand and stops at the first change', async () => {
-    const visited = [];
+    const visited: number[] = [];
     const pages = new Map([
         [1, []],
         [2, []],
@@ -88,7 +92,7 @@ test('scans diff pages on demand and stops at the first change', async () => {
 });
 
 test('scans backward without wrapping and preserves cancellation', async () => {
-    const visited = [];
+    const visited: number[] = [];
     const target = await findNextDiffPage(4, 4, 'previous', async pageNumber => {
         visited.push(pageNumber);
         if (pageNumber === 3) {
@@ -107,7 +111,7 @@ test('scans backward without wrapping and preserves cancellation', async () => {
     assert.equal(called, false);
 });
 
-function raster(width, height, changes = []) {
+function raster(width: number, height: number, changes: [x: number, y: number, color?: number][] = []): RasterPage {
     const pixels = new Uint8ClampedArray(width * height * 4);
     pixels.fill(255);
     for (const [x, y, color = 0] of changes) {
@@ -119,7 +123,7 @@ function raster(width, height, changes = []) {
     return { width, height, pixels };
 }
 
-function token(text, left, top = 10, bottom = 20) {
+function token(text: string, left: number, top = 10, bottom = 20): TextToken {
     return {
         text,
         left,
@@ -149,8 +153,8 @@ test('keeps semantic text changes and adds uncovered visual changes', () => {
     assert(textResult);
     const coveredTextRegion = { left: 0.29, top: 0.09, width: 0.12, height: 0.12 };
     const uncoveredVisualRegion = { left: 0.7, top: 0.65, width: 0.2, height: 0.2 };
-    const rasterResult = {
-        changes: [coveredTextRegion, uncoveredVisualRegion].map((region, index) => ({
+    const rasterResult: PageDiffResult = {
+        changes: [coveredTextRegion, uncoveredVisualRegion].map((region, index): PageDiffChange => ({
             id: `raster-${index + 1}`,
             kind: 'replace',
             originalRegions: [region],
@@ -194,12 +198,14 @@ test('uses consistent heights for changed regions on the same text line', () => 
 });
 
 test('pairs comparable replacement heights and preserves larger headings', () => {
-    for (const [top, bottom, expectedHeights] of [[8, 22, [0.18, 0.18]], [0, 30, [0.14, 0.32]]]) {
+    const cases = [[8, 22, [0.18, 0.18]], [0, 30, [0.14, 0.32]]] as const;
+    for (const [top, bottom, expectedHeights] of cases) {
         const result = compareTextTokens(
             [token('A', 0), token('body', 20), token('B', 50)],
             [token('A', 0), token('replacement', 20, top, bottom), token('B', 50)],
             100, 100, 100, 100,
         );
+        assert(result);
         assert.deepEqual([...result.originalRegions, ...result.modifiedRegions].map(region => region.height), expectedHeights);
     }
 });

@@ -141,9 +141,7 @@ async function forwardFromCursor(
     if ((pdfStat.type & vscode.FileType.File) === 0) {
         throw new Error(`The configured SyncTeX PDF is not a file: ${pdfPath}`);
     }
-    if (signal.aborted) {
-        return false;
-    }
+    signal.throwIfAborted();
 
     const result = await querySyncTexForward(
         runner,
@@ -154,18 +152,14 @@ async function forwardFromCursor(
         position.character + 1,
         signal,
     );
-    if (signal.aborted) {
-        return false;
-    }
+    signal.throwIfAborted();
     await vscode.commands.executeCommand(
         'vscode.openWith',
         pdfUri,
         viewType,
         vscode.ViewColumn.Beside,
     );
-    if (signal.aborted) {
-        return false;
-    }
+    signal.throwIfAborted();
     const accepted = viewer.synctexForward({
         type: 'synctex.forward',
         pdfUri: pdfUri.toString(),
@@ -202,16 +196,12 @@ async function inverseToSource(
         textHint,
         signal,
     );
-    if (signal.aborted) {
-        return;
-    }
+    signal.throwIfAborted();
     const sourcePath = path.isAbsolute(result.input)
         ? result.input
         : path.resolve(path.dirname(pdfUri.fsPath), result.input);
     const sourceDocument = await vscode.workspace.openTextDocument(vscode.Uri.file(sourcePath));
-    if (signal.aborted) {
-        return;
-    }
+    signal.throwIfAborted();
     if (result.line > sourceDocument.lineCount) {
         throw new Error(`SyncTeX returned source line ${result.line}, but the file has only ${sourceDocument.lineCount} lines.`);
     }
@@ -232,9 +222,7 @@ async function inverseToSource(
     const sourceEditor = await vscode.window.showTextDocument(sourceDocument, {
         viewColumn: vscode.ViewColumn.One,
     });
-    if (signal.aborted) {
-        return;
-    }
+    signal.throwIfAborted();
     sourceEditor.selection = new vscode.Selection(target.start, target.end);
     sourceEditor.revealRange(target, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
 }

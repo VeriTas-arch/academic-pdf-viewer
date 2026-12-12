@@ -3,13 +3,13 @@ const lookaheadPages = 12;
 // Positive entries are paired physical pages. An unpaired page stores the
 // negative of the nearest following counterpart (or the final page for a tail).
 export class PageAlignment {
-    counts;
-    read;
-    removed;
     pages = { original: [0], modified: [0] };
     signatures = { original: new Map(), modified: new Map() };
     pending;
     stopped = false;
+    counts;
+    read;
+    removed;
     constructor(counts, read, removed) {
         this.counts = counts;
         this.read = read;
