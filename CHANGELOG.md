@@ -2,6 +2,18 @@
 
 All notable changes to the Academic PDF Viewer extension are documented in this file.
 
+## [1.6.2] - 2026-12-15
+
+### Changed
+
+- List common keyboard shortcuts for Windows, Linux, and macOS in the [README](./README.md#keyboard-shortcuts).
+
+### Fixed
+
+- Apply updated link preview settings when you return to a PDF tab that was hidden.
+- Keep paragraph copying and forward SyncTeX working on the displayed PDF if a reload fails to read or deliver the new file.
+- In Beta, prevent highlights from appearing on mismatched revisions when only one side of a PDF comparison reloads.
+
 ## [1.6.1] - 2026-12-09
 
 ### Added

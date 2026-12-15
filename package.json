@@ -2,7 +2,7 @@
     "name": "academic-pdf-viewer",
     "displayName": "Academic PDF Viewer",
     "description": "A VS Code PDF reader for academic papers.",
-    "version": "1.6.1",
+    "version": "1.6.2",
     "icon": "image/icon.png",
     "publisher": "ovolab-veritas",
     "repository": {
@@ -460,10 +460,10 @@
         "@types/vscode": "1.134.0",
         "@vscode/test-electron": "^3.1.0",
         "@vscode/vsce": "4.1.1",
-        "eslint": "^10.16.0",
-        "playwright-core": "^1.65.2",
+        "eslint": "^10.17.0",
+        "playwright-core": "^1.66.0",
         "typescript": "^6.0.3",
-        "typescript-eslint": "^8.75.0"
+        "typescript-eslint": "^8.76.0"
     },
     "overrides": {
         "@vscode/vsce@4.1.1": {
