@@ -12,35 +12,49 @@ Open a PDF up to 512 MiB in VS Code. To switch from another viewer, right-click 
 
 ## Reference previews
 
-By default, hold **Ctrl** and hover over a linked citation, figure, equation, or section. You can also focus an internal link with **Tab** and then hold **Ctrl**. The PDF must contain an internal link with a destination. The available excerpt depends on the text near that destination.
+Previews work on citations, figures, equations, and sections that link to a destination in the same PDF. The available excerpt depends on the text near that destination.
 
-To preview without holding a key, set `academicPdfViewer.linkPreview.trigger` to `hover`. A preview opens after a short pause over a link or when focusing it with **Tab**. To use another modifier, choose `alt`, `shift`, or `meta` (Command on macOS). Changes apply to open PDF tabs.
+- **With the mouse.** Hold **Ctrl** (**Control** on macOS) and hover over a link. If the pointer is already on the link, just hold **Ctrl**.
+- **With the keyboard.** Press **Tab** until the link has focus, then hold **Ctrl** to preview it. Release **Ctrl** and press **Enter** to follow the link.
+- **Without a modifier.** Set `academicPdfViewer.linkPreview.trigger` to `hover`. Pause over a link or focus it with **Tab**. If you dismiss the preview with **Esc**, move off the link and back to reopen it.
 
-Move the pointer into the preview before releasing the modifier to keep it open. Scroll the excerpt below the image to read a long caption. Use the **Copy excerpt** button beside the text to copy all of it, or select and copy just the words you need. Press **Esc** or click outside to dismiss the preview. Use **PDF: Toggle Link Preview** to turn previews on or off.
+Move the pointer into the preview before releasing the modifier to keep it open. Scroll the excerpt below the image to read a long caption. Use **Copy excerpt** to copy all of it, or select and copy just the words you need. Press **Esc** or click outside to dismiss the preview.
+
+To use a different key, set `academicPdfViewer.linkPreview.trigger` to `alt` (Option on macOS), `shift`, or `meta` (Command on macOS). Changes apply to open PDF tabs. Use **PDF: Toggle Link Preview** to turn previews on or off.
 
 ## Search and copy
 
 Select a word or phrase before opening Find to search for that selection. Search starts on the reading page and wraps through the document. In a narrow editor, expand **Find options** to change how matches are found.
 
-With the cursor in the search field, **Enter** moves to the next match and **Shift+Enter** moves to the previous one. After closing Find, you can still move between matches using the shortcuts below.
+With the cursor in the search field, **Enter** moves to the next match and **Shift+Enter** moves to the previous one. After closing Find, you can still use **PDF: Find Next** and **PDF: Find Previous**. If there is no search term, either command opens Find.
 
 Copying a passage joins wrapped lines and removes recognizable margin line numbers by default. Choose `original` in the copy settings to preserve the PDF's line breaks. You can still right-click a selection and choose **PDF: Copy as Paragraph** for a single passage.
 
 ## Shortcuts and commands
 
-| Action | Windows / Linux | macOS |
-| --- | --- | --- |
-| Find in the PDF | Ctrl+F | Cmd+F |
-| Next / previous search match, including after Find closes | F3 / Shift+F3 | Cmd+G / Cmd+Shift+G |
-| Go to a page by number or label | Ctrl+G | Ctrl+G |
-| Find a section in the outline | Ctrl+Shift+O | Cmd+Shift+O |
-| Navigate back / forward | Alt+← / Alt+→ | Option+← / Option+→ |
-| Zoom around the pointer | Ctrl+wheel | Cmd+wheel |
-| Preview a hovered or keyboard-focused link (default) | Hold Ctrl | Hold Control |
-| Copy selected text | Ctrl+C | Cmd+C |
-| Toggle diff highlights (Beta) | Ctrl+Alt+D | Cmd+Option+D |
+These defaults apply when the PDF editor has focus. Open the Command Palette with **Ctrl+Shift+P** (**Cmd+Shift+P** on macOS) and type **PDF:** to find commands, including **PDF: Reload** and **PDF: Select Zoom**.
 
-Mouse Back and Forward also navigate PDF history while the pointer is over the document. In the Command Palette, search for **PDF:** to find commands such as **PDF: Reload**, **PDF: Go to Section**, and **PDF: Select Zoom**. Assign custom command shortcuts in VS Code's Keyboard Shortcuts editor.
+| Action or command | Windows / Linux | macOS |
+| --- | --- | --- |
+| [Preview an internal link](#reference-previews) | Ctrl + hover | Control + hover |
+| Preview with the keyboard | Tab to the link, then hold Ctrl | Tab to the link, then hold Control |
+| Dismiss a preview | Esc | Esc |
+| PDF: Navigate Back | Alt+← | Option+← |
+| PDF: Navigate Forward | Alt+→ | Option+→ |
+| PDF: Go to Page | Ctrl+G | Control+G |
+| PDF: Go to Section | Ctrl+Shift+O | Cmd+Shift+O |
+| Find in the PDF | Ctrl+F | Cmd+F |
+| PDF: Find Next | F3 | Cmd+G |
+| PDF: Find Previous | Shift+F3 | Cmd+Shift+G |
+| Zoom around the pointer | Ctrl + wheel | Cmd + wheel |
+| Copy selected text | Ctrl+C | Cmd+C |
+| PDF: Toggle Diff Highlights (Beta) | Ctrl+Alt+D | Cmd+Option+D |
+
+**Page and section jumps.** Enter a page number or label in **PDF: Go to Page**. In **PDF: Go to Section**, type part of an outline entry and press **Enter** for the first match, or press **↓** to browse the results.
+
+**Navigation history.** After following a link, use **PDF: Navigate Back** to return to the passage you were reading. The mouse's Back and Forward buttons also work while the pointer is over the document.
+
+**Custom shortcuts.** In VS Code's **Keyboard Shortcuts** editor, search for a command by name and assign a key. To free both default history shortcuts, turn off `academicPdfViewer.navigation.defaultAltShortcuts`. To change the [preview key](#reference-previews), use `academicPdfViewer.linkPreview.trigger`.
 
 ## Settings
 

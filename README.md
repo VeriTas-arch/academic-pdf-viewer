@@ -16,13 +16,14 @@
 
 <p align="center">
   <strong><a href="#install-and-start-reading">Install extension</a></strong>
-  · <a href="#reading-tools">Reading tools</a>
+  · <a href="#features">Features</a>
+  · <a href="#keyboard-shortcuts">Keyboard shortcuts</a>
   · <a href="#documentation">Docs</a>
 </p>
 
 ## Preview internal references
 
-Hold <kbd>Ctrl</kbd> and hover over an internal link to preview its destination. Select the text you need or use **Copy excerpt** for the whole passage. You can also [change the preview key or use hover alone](./docs/user-guide.md#reference-previews).
+Hold <kbd>Ctrl</kbd> and hover over an internal link to preview its destination. Move the pointer into the preview before releasing <kbd>Ctrl</kbd>. Select the text you need or use **Copy excerpt** for the whole passage.
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/VeriTas-arch/academic-pdf-viewer/main/image/snapshot.png">
@@ -37,16 +38,32 @@ Hold <kbd>Ctrl</kbd> and hover over an internal link to preview its destination.
 
 Open a PDF in VS Code. If it opens in another viewer, right-click its tab and choose **Reopen Editor With… → Academic PDF Viewer**.
 
-## Reading tools
+## Features
 
 The reader displays existing annotations and filled forms in read-only mode.
 
-| Tool | In the reader |
+| Feature | Description |
 | --- | --- |
+| **Hover previews** | Check a linked figure, equation, or citation without losing your place. [Change the preview key or use hover alone](./docs/user-guide.md#reference-previews). |
 | **Navigation** | Search from the current page, jump to a section, or return to the passage that cited a figure. |
-| **Paragraph copy** | <kbd>Ctrl</kbd>+<kbd>C</kbd> (<kbd>Cmd</kbd>+<kbd>C</kbd> on macOS) joins wrapped lines and removes recognizable margin line numbers. |
+| **Paragraph copy** | Copying selected text joins wrapped lines and removes recognizable margin line numbers by default. |
 | **Dark paper** | Choose **More → Dark paper** for warm text on charcoal pages. Photos and recognized heatmaps retain their tonal scale. |
 | **SyncTeX** | Jump between a [TeX source line and its position in the PDF](./docs/synctex.md). |
+
+## Keyboard shortcuts
+
+| Action | Windows / Linux | macOS |
+| --- | --- | --- |
+| Preview an internal link | <kbd>Ctrl</kbd> + hover | <kbd>Control</kbd> + hover |
+| Go back / forward | <kbd>Alt+←</kbd> / <kbd>Alt+→</kbd> | <kbd>Option+←</kbd> / <kbd>Option+→</kbd> |
+| Go to a page | <kbd>Ctrl+G</kbd> | <kbd>Control+G</kbd> |
+| Find a section | <kbd>Ctrl+Shift+O</kbd> | <kbd>Cmd+Shift+O</kbd> |
+| Find text | <kbd>Ctrl+F</kbd> | <kbd>Cmd+F</kbd> |
+| Next / previous match | <kbd>F3</kbd> / <kbd>Shift+F3</kbd> | <kbd>Cmd+G</kbd> / <kbd>Cmd+Shift+G</kbd> |
+| Zoom at the pointer | <kbd>Ctrl</kbd> + wheel | <kbd>Cmd</kbd> + wheel |
+| Copy selected text | <kbd>Ctrl+C</kbd> | <kbd>Cmd+C</kbd> |
+
+See [Shortcuts and commands](./docs/user-guide.md#shortcuts-and-commands) for keyboard-only previews, custom bindings, and the Beta diff shortcut.
 
 ## Review PDF revisions <sup>Beta</sup>
 
@@ -60,6 +77,8 @@ Open a modified PDF under **Changes** or **Staged Changes** in Source Control. T
 
 ## Documentation
 
-**Reader** &nbsp; [User guide](./docs/user-guide.md) · [Keyboard shortcuts](./docs/user-guide.md#shortcuts-and-commands) · [Settings](./docs/user-guide.md#settings)
-
-**Project** &nbsp; [Development guide](./docs/development.md) · [Changelog](./CHANGELOG.md) · [GitHub Releases](https://github.com/VeriTas-arch/academic-pdf-viewer/releases)
+| Reader | Project |
+| :--- | :--- |
+| [User guide](./docs/user-guide.md) — Navigate a PDF and preview references. | [Development guide](./docs/development.md) — Build, test, and package the extension. |
+| [Settings](./docs/user-guide.md#settings) — Change the preview key and copy mode. | [Changelog](./CHANGELOG.md) — Browse features and fixes by version. |
+| [SyncTeX guide](./docs/synctex.md) — Jump between TeX source and the PDF. | [GitHub Releases](https://github.com/VeriTas-arch/academic-pdf-viewer/releases) — Download Stable and Beta VSIX files. |
