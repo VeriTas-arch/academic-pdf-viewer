@@ -2,6 +2,18 @@
 
 All notable changes to the Academic PDF Viewer extension are documented in this file.
 
+## [1.6.4] - 2026-12-27
+
+### Added
+
+- Recenter the page with the **PDF: Center Horizontally** button next to the zoom controls in the editor title bar.
+
+### Fixed
+
+- Keep the current PDF visible while a compiler rewrites it when `academicPdfViewer.experimental.autoReload` is enabled. The reader retries incomplete writes and preserves your position and zoom.
+- In Beta, show **PDF Diff: Show Highlights** as soon as a comparison opens from Source Control, even when the file list still has focus.
+- In Beta, restore the compared revisions and their highlights when switching editor groups recreates the PDF views.
+
 ## [1.6.3] - 2026-12-27
 
 ### Added

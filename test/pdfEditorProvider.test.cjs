@@ -8,6 +8,7 @@ async function fixture(t, reader, { rangeFile, size = rangeFile?.size ?? 1, diff
     const clipboardWrites = [];
     const settings = {};
     const documentSettings = new Map();
+    const contextKeys = new Map();
     const watches = [];
     const vscode = {
         EventEmitter, CancellationError, CancellationTokenSource,
@@ -22,9 +23,12 @@ async function fixture(t, reader, { rangeFile, size = rangeFile?.size ?? 1, diff
         }, getConfiguration: (_section, uri) => ({
             get: (key, fallback) => documentSettings.get(uri?.fsPath)?.[key] ?? settings[key] ?? fallback,
         }) },
-        commands: { executeCommand: async () => undefined },
+        commands: { executeCommand: async (command, key, value) => {
+            if (command === 'setContext') contextKeys.set(key, value);
+        } },
         StatusBarAlignment: { Right: 2 },
         window: {
+            tabGroups: { activeTabGroup: { viewColumn: 2 } },
             createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
             showErrorMessage: message => errors.push(message),
         },
@@ -41,7 +45,7 @@ async function fixture(t, reader, { rangeFile, size = rangeFile?.size ?? 1, diff
         './viewerHtml': { readViewerHtml: () => '', renderViewerHtml: (_html, _uri, _view, options) => JSON.stringify(options) },
         './pdfDataSource': {
             throwIfCancellationRequested: loadSource('extension/pdfDataSource.ts', vscode).throwIfCancellationRequested,
-            preparePdfData: async uri => ({ size, filename: uri.fsPath }),
+            preparePdfData: async uri => ({ size: typeof size === 'function' ? size() : size, filename: uri.fsPath }),
             readPdfData: reader,
             openPdfRangeFile: async () => rangeFile,
         },
@@ -77,7 +81,7 @@ async function fixture(t, reader, { rangeFile, size = rangeFile?.size ?? 1, diff
                 if (!rangeFile && !uncached) messages.length = 0;
             },
             hide: () => { panel.visible = false; panel.active = false; viewState.fire({ webviewPanel: panel }); },
-            show: () => { panel.visible = true; panel.active = true; viewState.fire({ webviewPanel: panel }); },
+            show: (active = true) => { panel.visible = true; panel.active = active; viewState.fire({ webviewPanel: panel }); },
         };
     }
     async function open(name, uncached) {
@@ -94,7 +98,7 @@ async function fixture(t, reader, { rangeFile, size = rangeFile?.size ?? 1, diff
             { original: first.panel, modified: modified.panel }, token,
         );
         await Promise.all([first.ready(), modified.ready()]);
-        return { provider, first, modified, errors };
+        return { provider, first, modified, errors, contextKeys, open, createView, token };
     }
     const changed = (...settings) => provider.refreshConfiguration({
         affectsConfiguration: section => settings.some(key => {
@@ -124,6 +128,46 @@ test('only a foreground reader takes keyboard focus in its own group before the 
     const diff = await fixture(t, undefined, { diff: true });
     for (const side of [diff.first, diff.modified]) assert.equal(side.panel.reveal.mock.callCount(), 0);
 });
+test('opening another comparison from Source Control switches the toolbar before either side receives focus', async t => {
+    const f = await fixture(t, undefined, { diff: true });
+    await f.provider.setDiffHighlights(true);
+    const original = await f.createView('old.pdf'), modified = await f.createView('new.pdf');
+    original.panel.active = modified.panel.active = false;
+    await f.provider.resolveCustomEditorSideBySideDiff(
+        { original: original.document, modified: modified.document },
+        { original: original.panel, modified: modified.panel }, f.token,
+    );
+    f.first.hide();
+    f.modified.hide();
+    await Promise.all([original.ready(), modified.ready()]);
+    assert.equal(f.contextKeys.get('academicPdfViewer.diffHighlightsEnabled'), false);
+    await f.provider.setDiffHighlights(true);
+    for (const side of [original, modified]) {
+        assert.equal(side.messages.at(-1)?.enabled, true);
+        assert.equal(side.panel.reveal.mock.callCount(), 0);
+    }
+});
+
+test('restoring a comparison without focus only activates its toolbar in the current editor group', async t => {
+    const f = await fixture(t, undefined, { diff: true });
+    const sides = [f.first, f.modified];
+    for (const side of sides) side.hide();
+    const reader = await f.open('single.pdf');
+    for (const side of sides) {
+        side.panel.viewColumn = 1;
+        side.show(false);
+    }
+    assert.equal(f.contextKeys.get('academicPdfViewer.diffActive'), false);
+    assert.equal(await f.provider.setDiffHighlights(true), undefined);
+    reader.hide();
+    for (const side of sides) {
+        side.panel.viewColumn = 2;
+        side.show(false);
+    }
+    assert.equal(f.contextKeys.get('academicPdfViewer.diffActive'), true);
+    assert.equal(await f.provider.setDiffHighlights(true), true);
+});
+
 test('navigation suppresses repeats per direction until key-up or a full idle interval', async t => {
     const { provider, first } = await fixture(t);
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -142,9 +186,83 @@ test('navigation suppresses repeats per direction until key-up or a full idle in
     assert.equal(first.messages.length, 4);
 });
 
+function enableAutoReload(t, fixture) {
+    fixture.settings['experimental.autoReload'] = true;
+    fixture.changed('experimental.autoReload');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    return fixture.watches[0];
+}
+
+test('auto reload keeps the displayed PDF through an incomplete write and retries even without a second event', async t => {
+    const complete = Buffer.from('%PDF-1.7\nstartxref\n123\n%%EOF\n');
+    let file = complete.subarray(0, -6);
+    const f = await fixture(t, async () => file, { size: () => file.length });
+    const watch = enableAutoReload(t, f);
+    const document = f.first.document;
+    const previous = document.data;
+    watch.change.fire(document.uri);
+    t.mock.timers.tick(300);
+    await tick();
+    assert.equal(document.data, previous);
+    assert.deepEqual(f.first.messages, []);
+    file = complete;
+    t.mock.timers.tick(1000);
+    await tick();
+    assert.equal(f.first.messages.length, 1);
+    const [load] = f.first.messages;
+    assert.equal(load.type, 'document.load');
+    assert.equal(load.preserveView, true);
+    assert.deepEqual(Buffer.from(load.data), complete);
+});
+
+test('an incomplete auto reload stops retrying and a later save still refreshes the reader', async t => {
+    let reads = 0;
+    let file = Buffer.from('%PDF-1.7\n');
+    const f = await fixture(t, async () => { reads++; return file; }, { size: () => file.length });
+    const watch = enableAutoReload(t, f);
+    watch.change.fire(f.first.document.uri);
+    for (let i = 0; i < 6; i++) {
+        t.mock.timers.tick(2000);
+        await tick();
+    }
+    assert(reads > 1 && reads < 6);
+    assert.deepEqual(f.first.messages, []);
+    file = Buffer.from('%PDF-1.7\nstartxref\n123\n%%EOF');
+    watch.create.fire(f.first.document.uri);
+    t.mock.timers.tick(300);
+    await tick();
+    assert.deepEqual(Buffer.from(f.first.messages[0].data), file);
+});
+
+test('auto reload checks the end of a ranged file without replacing a readable range with a partial write', async t => {
+    const rangeFile = {
+        size: 2 * 1024 * 1024,
+        async read(begin, length) {
+            assert(length <= 65536);
+            const bytes = new Uint8Array(length);
+            if (begin + length === this.size && this.complete) bytes.set(Buffer.from('%%EOF'), length - 5);
+            return bytes.buffer;
+        },
+        async close() {},
+    };
+    const f = await fixture(t, () => assert.fail('read the whole remote PDF'), { rangeFile });
+    const watch = enableAutoReload(t, f);
+    const loads = () => f.first.messages.filter(m => m.type === 'document.loadRange');
+    watch.change.fire(f.first.document.uri);
+    t.mock.timers.tick(300);
+    await tick();
+    assert.equal(loads().length, 1);
+    rangeFile.complete = true;
+    watch.change.fire(f.first.document.uri);
+    t.mock.timers.tick(1000);
+    await tick();
+    assert.equal(loads().length, 2);
+});
+
 test('file changes reload ordinary splits together and leave shared diff revisions pinned', async t => {
     let reads = 0;
-    const f = await fixture(t, async () => new Uint8Array([++reads + 1]));
+    const update = Buffer.from('%PDF-1.7\nstartxref\n123\n%%EOF');
+    const f = await fixture(t, async () => { reads++; return update; }, { size: update.length });
     const doc = f.first.document;
     const split = await f.createView('split');
     f.provider.resolveCustomEditor(doc, split.panel, f.token);
@@ -154,11 +272,8 @@ test('file changes reload ordinary splits together and leave shared diff revisio
         { original: original.panel, modified: modified.panel }, f.token);
     await Promise.all([original.ready(), modified.ready()]);
     assert.equal(f.watches.length, 0);
-    f.settings['experimental.autoReload'] = true;
-    f.changed('experimental.autoReload');
+    const watch = enableAutoReload(t, f);
     assert.equal(f.watches.length, 1);
-    const [watch] = f.watches;
-    t.mock.timers.enable({ apis: ['setTimeout'] });
     watch.change.fire(modified.document.uri);
     t.mock.timers.tick(1000);
     await tick();
@@ -170,7 +285,7 @@ test('file changes reload ordinary splits together and leave shared diff revisio
     assert.equal(reads, 1);
     for (const view of [f.first, split]) {
         assert.equal(view.messages.at(-1).preserveView, true);
-        assert.deepEqual([...new Uint8Array(view.messages.at(-1).data)], [2]);
+        assert.deepEqual(Buffer.from(view.messages.at(-1).data), update);
     }
     assert.deepEqual(original.messages, []);
     assert.deepEqual(modified.messages, []);
@@ -843,6 +958,20 @@ test('a hidden diff side opens the reloaded revision when its webview returns', 
     assert.deepEqual([...new Uint8Array(load.data)], [2]);
     assert.equal(modified.messages.at(-1).enabled, true);
     assert.deepEqual([...new Uint8Array(modified.messages.at(-1).originalData)], [2]);
+});
+
+test('a recreated diff webview gets its pinned revision even if the panel never became hidden', async t => {
+    const { provider, first, modified } = await fixture(t, undefined, { diff: true });
+    await provider.setDiffHighlights(true);
+    first.document.data = Uint8Array.of(9);
+    first.messages.length = modified.messages.length = 0;
+    first.received.fire({ type: 'webview.ready' });
+    await tick();
+    const load = first.messages.find(m => m.type === 'document.load');
+    assert(load && load.loadId !== first.loadId);
+    assert.deepEqual([...new Uint8Array(load.data)], [1]);
+    assert.equal(modified.messages.some(m => m.type === 'document.load'), false);
+    for (const side of [first, modified]) assert.equal(side.messages.at(-1).enabled, true);
 });
 
 test('restores enabled highlights after both hidden diff webviews become ready again', async t => {

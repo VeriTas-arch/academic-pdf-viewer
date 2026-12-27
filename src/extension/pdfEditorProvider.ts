@@ -18,7 +18,7 @@ import {
     type SyncTexMode,
     type WebviewToExtensionMessage,
 } from '../shared/protocol';
-import { preparePdfData, readPdfData, throwIfCancellationRequested } from './pdfDataSource';
+import { openPdfRangeFile, preparePdfData, readPdfData, throwIfCancellationRequested } from './pdfDataSource';
 import { DiffPairSession } from './pdfDiffSession';
 import { PdfDocument } from './pdfDocument';
 import { PdfPanel } from './pdfPanel';
@@ -119,32 +119,42 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         const refresh = async (revision: number) => {
             const source = await preparePdfData(uri);
             if (generation !== revision || !source.size) {
-                return;
+                return false;
             }
             const needsBuffer = readers().some(panel => panel.view.visible && panel.loadId !== undefined && !panel.usesRangeReads(source.size));
             const data = needsBuffer ? await readPdfData(uri, undefined, source) : undefined;
-            if (generation !== revision || data?.length === 0) {
-                return;
+            if (!await hasPdfEndMarker(uri, source.size, data) || generation !== revision) {
+                return false;
             }
             const visible = readers().filter(panel => panel.view.visible && panel.loadId !== undefined);
             document.replaceBuffer({ source, data });
             const loadId = this.beginDocumentLoad(visible);
             await Promise.all(visible.map(panel => panel.postDocument(loadId, true)));
             this.updateZoomStatus();
+            return true;
         };
-        const schedule = (changed: vscode.Uri) => {
-            if (changed.toString() !== uri.toString()) {
-                return;
-            }
-            const revision = ++generation;
-            clearTimeout(timer);
-            timer = setTimeout(() => {
-                void refresh(revision).catch(error => {
-                    if (revision === generation) {
+        const queueRefresh = (revision: number, retries = 2) => {
+            timer = setTimeout(async () => {
+                try {
+                    if (await refresh(revision)) {
+                        return;
+                    }
+                } catch (error) {
+                    if (revision === generation && !retries) {
                         console.warn('Could not automatically reload PDF.', error);
                     }
-                });
+                }
+                // A compiler may pause mid-write without another file event on completion.
+                if (revision === generation && retries > 0) {
+                    queueRefresh(revision, retries - 1);
+                }
             }, 300);
+        };
+        const schedule = (changed: vscode.Uri) => {
+            if (changed.toString() === uri.toString()) {
+                clearTimeout(timer);
+                queueRefresh(++generation);
+            }
         };
         watcher.onDidChange(schedule);
         watcher.onDidCreate(schedule);
@@ -172,10 +182,16 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         }
     }
 
+    private shouldActivatePanel({ view, diff }: PdfPanel): boolean {
+        // Source Control can show a comparison while keeping keyboard focus outside both webviews.
+        return view.active || (diff !== undefined && diff !== this.activePanel?.diff && view.visible
+            && view.viewColumn === vscode.window.tabGroups.activeTabGroup.viewColumn);
+    }
+
     private attachPanel(panel: PdfPanel): void {
         const { view, document } = panel;
         this.panels.add(panel);
-        if (view.active || !this.activePanel) {
+        if (!this.activePanel || this.shouldActivatePanel(panel)) {
             this.setActivePanel(panel);
         }
         view.webview.options = {
@@ -187,7 +203,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
 
         panel.subscriptions.push(
             view.onDidChangeViewState(() => {
-                if (view.active) {
+                if (this.shouldActivatePanel(panel)) {
                     this.setActivePanel(panel);
                 } else {
                     panel.pendingSyncTexContextMenu = undefined;
@@ -482,6 +498,10 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
                 return;
             }
             if (message.type === 'webview.ready') {
+                // Switching groups can recreate a diff webview without ever hiding its panel.
+                if (panel.diff && panel.readyLoadId !== undefined) {
+                    panel.hide();
+                }
                 panel.notify(this.getNavigationConfiguration());
                 panel.notify(this.getLinkPreviewConfiguration(document.uri));
                 panel.notify({ type: 'sidebar.configure', defaultSidebar: this.getDefaultSidebar() });
@@ -705,6 +725,24 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
         return matches.find(panel => panel.view.active)
             ?? (recent?.view.visible ? recent : matches.find(panel => panel.view.visible))
             ?? recent ?? matches[0];
+    }
+}
+
+// Only automatic updates need this guard. Explicit opens can still use PDF.js recovery.
+async function hasPdfEndMarker(uri: vscode.Uri, size: number, data?: Uint8Array): Promise<boolean> {
+    const length = Math.min(size, 1024);
+    if (data) {
+        return data.byteLength === size && Buffer.from(data.subarray(-length)).includes('%%EOF');
+    }
+    if (uri.scheme !== 'file') {
+        // A hidden virtual document is read lazily when its editor becomes visible.
+        return true;
+    }
+    const file = await openPdfRangeFile(uri);
+    try {
+        return file.size === size && Buffer.from(await file.read(size - length, length)).includes('%%EOF');
+    } finally {
+        await file.close();
     }
 }
 

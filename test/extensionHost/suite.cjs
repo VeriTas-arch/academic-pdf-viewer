@@ -20,8 +20,13 @@ async function run() {
     for (const command of ['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut', 'selectZoom', 'centerHorizontally']) {
         assert(commands.includes('academicPdfViewer.' + command));
     }
-    const centerBinding = extension.packageJSON.contributes.keybindings.find(binding => binding.command === 'academicPdfViewer.centerHorizontally');
-    assert.equal(centerBinding?.key, 'alt+home');
+    const { keybindings, menus, commands: contributions } = extension.packageJSON.contributes;
+    const center = 'academicPdfViewer.centerHorizontally';
+    assert.equal(keybindings.find(binding => binding.command === center)?.key, 'alt+home');
+    assert.equal(contributions.find(item => item.command === center)?.icon, '$(layout-centered)');
+    const centerButton = menus['editor/title'].find(item => item.command === center);
+    assert.equal(centerButton?.when, 'activeCustomEditorId == academicPdfViewer.pdf');
+    assert.match(centerButton.group, /^navigation@/);
     assert.equal(vscode.workspace.getConfiguration('academicPdfViewer').inspect('experimental.autoReload')?.defaultValue, false);
     assert.equal(vscode.workspace.getConfiguration('academicPdfViewer').inspect('copy.mode')?.defaultValue, 'paragraph');
     assert.equal(commands.includes('academicPdfViewer.toggleDiffHighlights'), proposed);

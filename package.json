@@ -2,7 +2,7 @@
     "name": "academic-pdf-viewer",
     "displayName": "Academic PDF Viewer",
     "description": "A VS Code PDF reader for academic papers.",
-    "version": "1.6.3",
+    "version": "1.6.4",
     "icon": "image/icon.png",
     "publisher": "ovolab-veritas",
     "repository": {
@@ -155,7 +155,8 @@
             {
                 "command": "academicPdfViewer.centerHorizontally",
                 "title": "PDF: Center Horizontally",
-                "enablement": "activeCustomEditorId == academicPdfViewer.pdf"
+                "enablement": "activeCustomEditorId == academicPdfViewer.pdf",
+                "icon": "$(layout-centered)"
             }
         ],
         "configuration": {
@@ -365,7 +366,7 @@
                 {
                     "command": "academicPdfViewer.reload",
                     "when": "activeCustomEditorId == academicPdfViewer.pdf",
-                    "group": "navigation@4"
+                    "group": "navigation@8"
                 },
                 {
                     "command": "academicPdfViewer.enableDiffHighlights",
@@ -396,6 +397,11 @@
                     "command": "academicPdfViewer.zoomOut",
                     "when": "activeCustomEditorId == academicPdfViewer.pdf",
                     "group": "navigation@5"
+                },
+                {
+                    "command": "academicPdfViewer.centerHorizontally",
+                    "when": "activeCustomEditorId == academicPdfViewer.pdf",
+                    "group": "navigation@7"
                 }
             ],
             "editor/context": [

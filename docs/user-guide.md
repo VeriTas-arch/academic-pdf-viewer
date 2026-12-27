@@ -6,7 +6,7 @@ Open a PDF up to 512 MiB in VS Code. To switch from another viewer, right-click 
 
 - **Move around a paper.** Enter a page number or label, pick a thumbnail, or search the document outline by section title. After following a link, use **PDF: Navigate Back** to return to the position you were reading. A narrow sidebar closes when you choose a thumbnail or section.
 - **Adjust the view.** Choose **More → Page Width** to fit the page, or click the zoom percentage in the status bar for more choices. A centered page stays centered when you use the zoom controls, resize the editor, or toggle the sidebar. If you pan to one column, the reader keeps that view. Wheel zoom follows the pointer while the page is wider than the reading area.
-- **Recenter the page.** Choose **More → Center Horizontally**, press **Alt+Home** (**Option+Home** on macOS), or run **PDF: Center Horizontally**. Your zoom level, vertical position, and navigation history stay the same.
+- **Recenter the page.** Click **PDF: Center Horizontally** next to the zoom buttons in the editor title bar, press **Alt+Home** (**Option+Home** on macOS), or choose **More → Center Horizontally**. Your zoom level, vertical position, and navigation history stay the same.
 - **Read on dark paper.** Choose **More → Dark paper** in a regular PDF tab. Chart backgrounds and labels take on the paper colors. Photos, color bars, and recognized heatmap grids are dimmed to preserve their tonal scale. Choose the same item again to restore the original colors.
 - **Resume reading.** Switching tabs preserves the search, current match, sidebar, and navigation history. Reopening a PDF restores its zoom, scrolling mode, and spread layout. After recompiling a paper, use **PDF: Reload** to refresh it, or enable automatic reload in [Settings](#settings).
 - **Print.** Choose **More → Print**. The reader displays existing annotations and filled form values in read-only mode. PDF JavaScript is disabled.
@@ -69,7 +69,7 @@ In VS Code Settings, search for `@ext:ovolab-veritas.academic-pdf-viewer`. When 
 | `linkPreview.trigger` | `ctrl` | Choose `hover` to preview without a key, or hold `ctrl`, `alt`, `shift`, or `meta` while pointing at a link. |
 | `linkPreview.resolutionScale` | `0` | Adapt to the screen's pixel density, starting at 2 image pixels per CSS pixel. Values from 1 to 4 select a fixed density. Higher values use more memory and rendering time at the same popup size. |
 | `copy.mode` | `paragraph` | Use `paragraph` to join wrapped lines or `original` to preserve line breaks. Changes apply to open PDFs. |
-| `experimental.autoReload` | `false` | Refresh ordinary PDF readers when a file changes on disk, preserving position and zoom. Use **PDF: Reload** in a diff. |
+| `experimental.autoReload` | `false` | Keep the current page and zoom while a PDF is rewritten. The reader checks for the end-of-file marker before refreshing. Use **PDF: Reload** for comparisons or if an update is skipped. |
 | `navigation.defaultAltShortcuts` | `true` | Enable the default Alt+Left / Alt+Right history shortcuts. You can assign your own bindings to **PDF: Navigate Back** and **PDF: Navigate Forward**. |
 | `navigation.mouseButtons` | `true` | Navigate history with the mouse's Back and Forward buttons. |
 | `navigation.mouseButtonMapping` | `standard` | Choose `swapped` to reverse the two side buttons. |
@@ -109,7 +109,7 @@ After [setting up the Beta](#install-the-beta), open a modified PDF in Source Co
 
 In VS Code 1.150.0, clicking a newly added or deleted PDF in Source Control opens the available revision in a single reader. The [built-in Git extension](https://github.com/microsoft/vscode/blob/1.150.0/extensions/git/src/repository.ts#L440-L532) requests a comparison only when it supplies both sides.
 
-Highlights are off when the comparison opens. Choose **PDF Diff: Show Highlights** in the editor title bar to see changes in red on the original and green on the modified side.
+Highlights are off when the comparison opens. You can click **PDF Diff: Show Highlights** in the editor title bar without first clicking either page. Changes appear in red on the original and green on the modified side.
 
 ![Side-by-side PDF comparison of the Index and Working Tree with changed regions highlighted](https://raw.githubusercontent.com/VeriTas-arch/academic-pdf-viewer/main/image/git_diff.png)
 
