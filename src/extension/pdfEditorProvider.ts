@@ -295,7 +295,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
             this.navigationKeyLocks.delete(direction);
         }, PdfEditorProvider.navigationKeyFallbackReleaseMs));
         if (!previous) {
-            this.activePanel?.notify({ type: direction === 'back' ? 'navigation.back' : 'navigation.forward' });
+            this.readingPanel?.notify({ type: direction === 'back' ? 'navigation.back' : 'navigation.forward' });
         }
     }
 
@@ -484,6 +484,7 @@ export class PdfEditorProvider implements vscode.CustomReadonlyEditorProvider<Pd
             if (message.type === 'webview.ready') {
                 panel.notify(this.getNavigationConfiguration());
                 panel.notify(this.getLinkPreviewConfiguration(document.uri));
+                panel.notify({ type: 'sidebar.configure', defaultSidebar: this.getDefaultSidebar() });
                 panel.notify({ type: 'selection.configure', copyMode: this.getCopyMode() });
                 panel.notify({ type: 'synctex.configure', mode: this.getSyncTexMode(document.uri) });
                 panel.markReady();

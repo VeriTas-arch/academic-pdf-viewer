@@ -31,7 +31,7 @@ interface DiffNavigationResult {
     changes: PdfDiffChange[];
 }
 
-export const readerActions = ['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut'] as const;
+export const readerActions = ['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut', 'centerHorizontally'] as const;
 export type ReaderAction = typeof readerActions[number];
 export type ReaderZoom = number | 'auto' | 'page-width' | 'page-fit';
 

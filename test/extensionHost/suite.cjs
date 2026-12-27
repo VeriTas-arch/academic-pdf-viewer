@@ -17,9 +17,11 @@ async function run() {
     const proposed = extension.packageJSON.enabledApiProposals?.includes('customEditorDiffs') ?? false;
     const commands = await vscode.commands.getCommands(true);
     assert(commands.includes('academicPdfViewer.copyAsParagraph'));
-    for (const command of ['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut', 'selectZoom']) {
+    for (const command of ['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut', 'selectZoom', 'centerHorizontally']) {
         assert(commands.includes('academicPdfViewer.' + command));
     }
+    const centerBinding = extension.packageJSON.contributes.keybindings.find(binding => binding.command === 'academicPdfViewer.centerHorizontally');
+    assert.equal(centerBinding?.key, 'alt+home');
     assert.equal(vscode.workspace.getConfiguration('academicPdfViewer').inspect('experimental.autoReload')?.defaultValue, false);
     assert.equal(vscode.workspace.getConfiguration('academicPdfViewer').inspect('copy.mode')?.defaultValue, 'paragraph');
     assert.equal(commands.includes('academicPdfViewer.toggleDiffHighlights'), proposed);

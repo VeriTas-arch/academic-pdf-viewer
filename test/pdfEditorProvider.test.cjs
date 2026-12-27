@@ -243,15 +243,17 @@ test('reader options keep document scope and update only affected controls', asy
     assert.deepEqual(second.messages, []);
 });
 
-test('a recreated reader receives link preview settings changed while hidden', async t => {
+test('a recreated reader receives link preview and sidebar settings changed while hidden', async t => {
     const f = await fixture(t);
     f.first.hide();
     f.settings['linkPreview.trigger'] = 'alt';
-    f.changed('linkPreview.trigger');
+    f.settings['navigation.defaultSidebar'] = 'outline';
+    f.changed('linkPreview.trigger', 'navigation.defaultSidebar');
     f.first.messages.length = 0;
     f.first.show();
     f.first.received.fire({ type: 'webview.ready' });
     assert.equal(f.first.messages.find(m => m.type === 'linkPreview.configure')?.trigger, 'alt');
+    assert.equal(f.first.messages.find(m => m.type === 'sidebar.configure')?.defaultSidebar, 'outline');
 });
 
 test('inverse SyncTeX uses the originating PDF and consumes the context-menu position once', async t => {
@@ -792,6 +794,11 @@ test('only serves alignment bytes once for the current modified panel and naviga
     assert.deepEqual(f.first.messages.at(-1), { type: 'diff.navigate', sessionId, direction: 'next' });
     f.provider.copyAsParagraph();
     assert.equal(f.first.messages.at(-1).type, 'selection.copyParagraph');
+    f.provider.navigate('back');
+    assert.deepEqual(f.first.messages.at(-1), { type: 'navigation.back' });
+    modified.received.fire({ type: 'diff.focus', loadId: rightId });
+    f.provider.navigate('forward');
+    assert.deepEqual(modified.messages.at(-1), { type: 'navigation.forward' });
     const end = { type: 'diff.scanStatus', sessionId, requestId: 3, status: 'noNext' };
     f.first.messages.length = 0;
     f.first.received.fire(end);

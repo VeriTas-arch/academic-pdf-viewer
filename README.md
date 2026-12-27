@@ -60,14 +60,16 @@ The reader displays existing annotations and filled forms in read-only mode.
 | Find a section | <kbd>Ctrl+Shift+O</kbd> | <kbd>Cmd+Shift+O</kbd> |
 | Find text | <kbd>Ctrl+F</kbd> | <kbd>Cmd+F</kbd> |
 | Next / previous match | <kbd>F3</kbd> / <kbd>Shift+F3</kbd> | <kbd>Cmd+G</kbd> / <kbd>Cmd+Shift+G</kbd> |
+| Zoom the PDF in / out | <kbd>Ctrl+=</kbd> / <kbd>Ctrl+-</kbd> | <kbd>Cmd+=</kbd> / <kbd>Cmd+-</kbd> |
 | Zoom at the pointer | <kbd>Ctrl</kbd> + wheel | <kbd>Cmd</kbd> + wheel |
+| Center the page horizontally | <kbd>Alt+Home</kbd> | <kbd>Option+Home</kbd> |
 | Copy selected text | <kbd>Ctrl+C</kbd> | <kbd>Cmd+C</kbd> |
 
 See [Shortcuts and commands](./docs/user-guide.md#shortcuts-and-commands) for keyboard-only previews, custom bindings, and the Beta diff shortcut.
 
 ## Review PDF revisions <sup>Beta</sup>
 
-Open a modified PDF under **Changes** or **Staged Changes** in Source Control. The two revisions scroll together. Choose **PDF Diff: Show Highlights** to see what changed. [Learn how Git opens modified, added, and deleted PDFs](./docs/user-guide.md#compare-pdf-revisions-in-beta).
+Open a modified PDF under **Changes** or **Staged Changes** in Source Control. The two revisions scroll together vertically. You can zoom and pan horizontally on either side independently. Choose **PDF Diff: Show Highlights** to see what changed. [Learn how Git opens modified, added, and deleted PDFs](./docs/user-guide.md#compare-pdf-revisions-in-beta).
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/VeriTas-arch/academic-pdf-viewer/main/image/git_diff.png">

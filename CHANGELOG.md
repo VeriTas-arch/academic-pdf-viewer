@@ -2,6 +2,24 @@
 
 All notable changes to the Academic PDF Viewer extension are documented in this file.
 
+## [1.6.3] - 2026-12-27
+
+### Added
+
+- Recenter the current page with **PDF: Center Horizontally**, **More → Center Horizontally**, or **Alt+Home** (**Option+Home** on macOS). Zoom and vertical position stay the same.
+
+### Fixed
+
+- Keep centered pages aligned when zooming with the keyboard or toolbar, resizing the editor, or toggling the sidebar.
+- Zoom only the PDF with **Ctrl+=** and **Ctrl+-** (**Cmd** on macOS) when the reader has focus.
+- Keep your place on the current page when an earlier page changes size during a PDF reload.
+- Skip removed pages in navigation history after recompiling a paper and preserve forward history when you enter an invalid page number.
+- Keep page navigation, zoom and Find from changing the document view while **PDF: Go to Section** is open.
+- Dismiss a reference preview with **Esc** without also closing Find.
+- Apply the current default sidebar setting when recreating a hidden reader.
+- In Beta, keep zoom, horizontal panning and recentering local to each revision while preserving synchronized vertical scrolling.
+- In Beta, send **PDF: Navigate Back** and **PDF: Navigate Forward** to the last focused side of a comparison.
+
 ## [1.6.2] - 2026-12-15
 
 ### Changed

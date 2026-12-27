@@ -57,6 +57,8 @@ export function showSectionPicker(app) {
     }, { once: true });
     input.addEventListener("input", filter);
     dialog.addEventListener("keydown", event => {
+        // PDF.js handles Find and zoom on window even when a text field has focus.
+        event.stopPropagation();
         if (event.key === "Enter" && event.target !== dismiss && !event.isComposing) {
             event.preventDefault();
             choose();

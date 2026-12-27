@@ -184,8 +184,39 @@
     pointer-events: none !important;
 }
 
-#secondaryToolbar #academicFitWidth {
-    display: none;
+#secondaryToolbar {
+    width: min(286px, 100vw - 22px);
+}
+
+#academicFitWidth::before {
+    content: "↔";
+    background: transparent;
+    border-inline: 1px solid currentColor;
+    font: 15px/16px system-ui;
+    text-align: center;
+    box-sizing: border-box;
+}
+
+#academicCenterHorizontally::before {
+    background: linear-gradient(currentColor 0 0) center / 1px 100%,
+        linear-gradient(currentColor 0 0) center 3px / 100% 3px,
+        linear-gradient(currentColor 0 0) center 10px / 65% 3px;
+    background-repeat: no-repeat;
+}
+
+#academicCenterHorizontally kbd {
+    margin-inline-start: auto;
+    padding-inline-end: 10px;
+    font: inherit;
+    font-size: 0.9em;
+    opacity: 0.75;
+    white-space: nowrap;
+}
+
+@media (max-width: 300px) {
+    #academicCenterHorizontally kbd {
+        display: none;
+    }
 }
 
 #academicDarkPaper::before {
@@ -220,12 +251,6 @@
         mask-image: var(--academic-paper-mask, none);
         mask-mode: luminance;
         mask-size: 100% 100%;
-    }
-}
-
-@media (max-width: 560px) {
-    #secondaryToolbar #academicFitWidth {
-        display: flex;
     }
 }
 

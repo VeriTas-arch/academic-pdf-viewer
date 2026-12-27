@@ -74,6 +74,12 @@ import { DiffScrollSync } from "./pdfDiffScrollSync.mjs";
         initializeStatus();
         const { eventBus, pdfViewer } = window.PDFViewerApplication;
         scrollSync = new DiffScrollSync(pdfViewer, withScrollPage, () => queueVisiblePages(false));
+        eventBus.on("scalechanging", () => {
+            scrollRequest += 1;
+            resumeScroll = undefined;
+            // Wheel zoom finishes adjusting the pointer anchor after PDF.js dispatches this event.
+            queueMicrotask(() => scrollSync.rememberPosition());
+        });
         const focus = () => {
             if (latestDocumentLoadId) {
                 vscodeApi.postMessage({ type: "diff.focus", loadId: latestDocumentLoadId });
@@ -506,15 +512,6 @@ import { DiffScrollSync } from "./pdfDiffScrollSync.mjs";
         if (changes !== undefined) {
             applyOverlay(pageNumber, changes);
         }
-        const selection = selectedChange;
-        if (selection?.pageNumber === pageNumber) {
-            window.requestAnimationFrame(() => {
-                if (selectedChange === selection) {
-                    pageDiffLayers.get(pageNumber)?.querySelector<HTMLElement>(".academicPdfDiffRegion--selected")
-                        ?.scrollIntoView({ block: "center", inline: "center" });
-                }
-            });
-        }
     }
 
     function changesForPage(pageNumber: number): PdfDiffChange[] | undefined {
@@ -670,9 +667,17 @@ import { DiffScrollSync } from "./pdfDiffScrollSync.mjs";
         if (viewer.currentPageNumber !== pageNumber) {
             viewer.currentPageNumber = pageNumber;
         }
-        selectedChange = { pageNumber, index };
+        const selection = { pageNumber, index };
+        selectedChange = selection;
         updateStatus();
         applyPageResult(pageNumber);
+        // Only explicit navigation should move the viewport, never a highlight repaint after zoom.
+        window.requestAnimationFrame(() => {
+            if (selectedChange === selection) {
+                pageDiffLayers.get(pageNumber)?.querySelector<HTMLElement>(".academicPdfDiffRegion--selected")
+                    ?.scrollIntoView({ block: "center", inline: "center" });
+            }
+        });
     }
 
     function clearSelectedChange(): void {

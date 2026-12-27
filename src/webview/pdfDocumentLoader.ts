@@ -10,8 +10,8 @@ interface ViewerState {
     scaleValue: string;
     scrollMode: number;
     spreadMode: number;
-    scrollLeft: number;
-    scrollTop: number;
+    pageOffsetX: number;
+    pageOffsetY: number;
     sidebar: AcademicSidebarState | null;
 }
 
@@ -30,14 +30,16 @@ function captureViewerState(application: PdfJsApplication): ViewerState | null {
     if (!viewer || !container || !application.pdfDocument) {
         return null;
     }
+    // Earlier pages can change size when the paper is recompiled.
+    const page = viewer.getPageView(viewer.currentPageNumber - 1)?.div;
     return {
         pageNumber: viewer.currentPageNumber,
         scale: viewer.currentScale,
         scaleValue: viewer.currentScaleValue,
         scrollMode: viewer.scrollMode,
         spreadMode: viewer.spreadMode,
-        scrollLeft: container.scrollLeft,
-        scrollTop: container.scrollTop,
+        pageOffsetX: container.scrollLeft - (page?.offsetLeft ?? 0),
+        pageOffsetY: container.scrollTop - (page?.offsetTop ?? 0),
         sidebar: pdfjsAdapter.getSidebarState()
     };
 }
@@ -70,13 +72,13 @@ async function restoreViewerState(
     } else if (Number.isFinite(state.scale) && state.scale > 0) {
         viewer.currentScaleValue = String(state.scale);
     }
-    if (Number.isInteger(state.pageNumber)) {
-        viewer.currentPageNumber = Math.min(state.pageNumber, viewer.pagesCount);
-    }
+    const pageNumber = Math.min(state.pageNumber, viewer.pagesCount);
+    viewer.currentPageNumber = pageNumber;
     await nextFrame();
     if (isCurrentLoad()) {
-        container.scrollLeft = state.scrollLeft;
-        container.scrollTop = state.scrollTop;
+        const page = viewer.getPageView(pageNumber - 1)?.div;
+        container.scrollLeft = (page?.offsetLeft ?? 0) + state.pageOffsetX;
+        container.scrollTop = (page?.offsetTop ?? 0) + state.pageOffsetY;
     }
 }
 

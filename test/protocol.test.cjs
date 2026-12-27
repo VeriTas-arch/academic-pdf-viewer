@@ -7,7 +7,7 @@ const {
 
 test('reader actions accept only the registered commands', () => {
     const accepts = action => isExtensionToWebviewMessage({ type: 'reader.action', action });
-    for (const action of ['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut']) {
+    for (const action of ['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut', 'centerHorizontally']) {
         assert(accepts(action));
     }
     assert(!accepts('openFile'));

@@ -135,7 +135,6 @@ interface PdfJsViewer {
 
 interface PdfJsLinkService {
     goToDestination(...args: unknown[]): unknown;
-    goToPage(...args: unknown[]): unknown;
     setHash(...args: unknown[]): unknown;
 }
 

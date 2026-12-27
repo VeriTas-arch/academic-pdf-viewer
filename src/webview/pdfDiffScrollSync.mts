@@ -4,7 +4,7 @@ import { vscodeApi } from "./extensionMessages.js";
 export class DiffScrollSync {
     private loadId?: number;
     private scrollFrame?: number;
-    private releaseFrame?: number;
+    private lastScrollTop = 0;
     private lastSent: DiffScrollAnchor | null = null;
 
     constructor(
@@ -29,12 +29,13 @@ export class DiffScrollSync {
             cancelAnimationFrame(this.scrollFrame);
             this.scrollFrame = undefined;
         }
-        if (this.releaseFrame !== undefined) {
-            cancelAnimationFrame(this.releaseFrame);
-            this.releaseFrame = undefined;
-        }
-        this.lastSent = null;
         this.loadId = loadId;
+        this.rememberPosition();
+    }
+
+    rememberPosition(): void {
+        this.lastScrollTop = this.viewer.container.scrollTop;
+        this.lastSent = null;
     }
 
     apply(message: ExtensionMessage<"diff.applyScroll">): void {
@@ -45,9 +46,11 @@ export class DiffScrollSync {
 
     private send(): void {
         const { loadId } = this;
-        if (loadId === undefined || this.releaseFrame !== undefined) {
+        const { scrollTop } = this.viewer.container;
+        if (loadId === undefined || scrollTop === this.lastScrollTop) {
             return;
         }
+        this.lastScrollTop = scrollTop;
         const anchor = readScrollAnchor(this.viewer);
         if (!anchor || isSameScrollAnchor(anchor, this.lastSent)) {
             return;
@@ -82,20 +85,11 @@ export class DiffScrollSync {
                 )
             );
         }
-        if (Math.abs(container.scrollTop - targetScrollTop) < 0.5) {
-            return;
+        if (Math.abs(container.scrollTop - targetScrollTop) >= 0.5) {
+            container.scrollTop = targetScrollTop;
         }
-
-        if (this.releaseFrame !== undefined) {
-            cancelAnimationFrame(this.releaseFrame);
-        }
-        container.scrollTop = targetScrollTop;
-        // Suppress the scroll event and its deferred send after applying a remote anchor.
-        this.releaseFrame = requestAnimationFrame(() => {
-            this.releaseFrame = requestAnimationFrame(() => {
-                this.releaseFrame = undefined;
-            });
-        });
+        // Ignore the applied position without swallowing the user's next scroll.
+        this.rememberPosition();
     }
 }
 

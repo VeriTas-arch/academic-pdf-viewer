@@ -1160,6 +1160,200 @@ describe("Copy and navigation", () => {
         await reader.waitForFunction(() => PDFViewerApplication.pdfViewer.currentScale <= 1.5);
     });
 
+    const pagePosition = reader => reader.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const viewer = PDFViewerApplication.pdfViewer;
+        const { container, currentPageNumber, currentScale } = viewer;
+        const page = viewer.getPageView(currentPageNumber - 1).div.getBoundingClientRect();
+        const left = container.getBoundingClientRect().left + container.clientLeft;
+        const offset = page.left + page.width / 2 - (left + container.clientWidth / 2);
+        return { offset, currentPageNumber, currentScale, top: container.scrollTop };
+    });
+
+    viewerTest("centers the current page horizontally without changing zoom, vertical position or history", async t => {
+        const reader = await openFixture(t);
+        for (const mode of [0, 1]) { // Vertical and horizontal scrolling.
+            await reader.evaluate(mode => {
+                const viewer = PDFViewerApplication.pdfViewer;
+                viewer.scrollMode = mode;
+                viewer.currentScale = 3;
+                viewer.currentPageNumber = 2;
+                viewer.container.scrollTop += 100;
+                viewer.container.scrollLeft = viewer.container.scrollWidth;
+            }, mode);
+            const { offset, ...before } = await pagePosition(reader);
+            assert(Math.abs(offset) > 50 && before.currentPageNumber === 2 && before.top > 0);
+            await reader.evaluate(() => window.dispatchEvent(new MessageEvent("message", {
+                data: { type: "reader.action", action: "centerHorizontally" }
+            })));
+            const { offset: centered, ...after } = await pagePosition(reader);
+            assert(Math.abs(centered) < 1, `horizontal offset: ${centered}`);
+            assert.deepEqual(after, before);
+            await reader.keyboard.press("Alt+ArrowLeft");
+            assert.equal(await reader.evaluate(() => PDFViewerApplication.pdfViewer.currentPageNumber), 1);
+        }
+    });
+
+    viewerTest("preserves horizontal centering through zoom controls, split resizing and the sidebar", async t => {
+        const reader = await openFixture(t);
+        const centered = async () => {
+            const position = await pagePosition(reader);
+            assert(Math.abs(position.offset) <= 1, JSON.stringify(position));
+        };
+        await reader.locator("#scaleSelect").selectOption("3");
+        await centered();
+        await reader.evaluate(() => {
+            window.forwardedZoomKeys = [];
+            window.addEventListener("keydown", event => {
+                if (event.ctrlKey && ["=", "+", "-"].includes(event.key)) window.forwardedZoomKeys.push(event.key);
+            });
+        });
+        await reader.keyboard.press("Control+=");
+        assert((await pagePosition(reader)).currentScale > 3);
+        await centered();
+        await reader.keyboard.press("Control+-");
+        assert.equal((await pagePosition(reader)).currentScale, 3);
+        await centered();
+        assert.deepEqual(await reader.evaluate(() => window.forwardedZoomKeys), []);
+        await reader.locator("#zoomInButton").click();
+        await centered();
+        await reader.evaluate(() => window.postMessage({ type: "reader.setZoom", zoom: 4 }, "*"));
+        await reader.waitForFunction(() => PDFViewerApplication.pdfViewer.currentScale === 4
+            && PDFViewerApplication.pdfViewer.getPageView(0).renderingState === 3);
+        await centered();
+        for (const width of [900, 1280, 512, 1600, 1280]) {
+            await reader.setViewportSize({ width, height: 720 });
+            await centered();
+        }
+        const fullWidth = await reader.locator("#viewerContainer").evaluate(container => container.clientWidth);
+        for (const open of [true, false]) {
+            await reader.locator("#viewsManagerToggleButton").click();
+            const width = await reader.locator("#viewerContainer").evaluate(async container => {
+                await Promise.all(container.getAnimations().map(animation => animation.finished));
+                return container.clientWidth;
+            });
+            assert.equal(width < fullWidth, open);
+            await centered();
+        }
+        await reader.locator("#scaleSelect").selectOption("2");
+        await reader.setViewportSize({ width: 800, height: 720 });
+        await centered();
+    });
+
+    viewerTest("widening a split distinguishes a centered page from reading at the right edge", async t => {
+        const reader = await openFixture(t);
+        // Zoom and scroll in the same turn as the split, before layout and canvas rounding settle.
+        await reader.evaluate(() => {
+            const viewer = PDFViewerApplication.pdfViewer;
+            viewer.container.style.width = "512px";
+            window.dispatchEvent(new MessageEvent("message", { data: { type: "reader.setZoom", zoom: 3 } }));
+            viewer.container.scrollTop = viewer.getPageView(1).div.offsetTop + 100;
+            viewer.update();
+        });
+        await reader.setViewportSize({ width: 512, height: 720 });
+        await reader.evaluate(() => { PDFViewerApplication.pdfViewer.container.style.width = ""; });
+        await reader.waitForFunction(() => PDFViewerApplication.pdfViewer.getPageView(1).renderingState === 3);
+        const position = await pagePosition(reader);
+        assert.equal(position.currentPageNumber, 2);
+        assert.equal(position.currentScale, 3);
+        assert(Math.abs(position.offset) <= 1, JSON.stringify(position));
+        await reader.setViewportSize({ width: 1330, height: 720 });
+        assert(Math.abs((await pagePosition(reader)).offset) <= 1);
+
+        await reader.setViewportSize({ width: 512, height: 720 });
+        await pagePosition(reader);
+        const width = await reader.evaluate(() => {
+            const { container } = PDFViewerApplication.pdfViewer;
+            container.scrollLeft = container.scrollWidth;
+            // The new right edge coincides with the old center position.
+            return Math.round((container.scrollWidth + container.clientWidth) / 2);
+        });
+        await pagePosition(reader);
+        await reader.setViewportSize({ width, height: 720 });
+        assert((await pagePosition(reader)).offset < -100);
+    });
+
+    viewerTest("preserves a manual pan and offers horizontal centering in More at both widths", async t => {
+        const reader = await openFixture(t);
+        await reader.locator("#scaleSelect").selectOption("3");
+        for (const width of [1100, 398]) {
+            await reader.evaluate(() => { PDFViewerApplication.pdfViewer.container.scrollLeft = 60; });
+            await reader.setViewportSize({ width, height: 720 });
+            const panned = await pagePosition(reader);
+            assert(Math.abs(panned.offset) > 100);
+            assert.equal(await reader.evaluate(() => PDFViewerApplication.pdfViewer.container.scrollLeft), 60);
+            await reader.evaluate(() => window.dispatchEvent(new MessageEvent("message", {
+                data: { type: "reader.action", action: "zoomIn" }
+            })));
+            const { offset, ...before } = await pagePosition(reader);
+            assert(before.currentScale > panned.currentScale);
+            assert(Math.abs(offset) > 100);
+            await reader.locator("#secondaryToolbarToggleButton").click();
+            const button = reader.getByRole("button", { name: "Center Horizontally", exact: true });
+            assert(await reader.locator("#academicFitWidth").isVisible());
+            assert.equal(await button.locator("kbd").textContent(), process.platform === "darwin" ? "Option+Home" : "Alt+Home");
+            await button.click();
+            assert.equal(await reader.locator("#secondaryToolbar").isVisible(), false);
+            const { offset: centered, ...after } = await pagePosition(reader);
+            assert(Math.abs(centered) <= 1);
+            assert.deepEqual(after, before);
+            assert(await reader.locator("#viewerContainer").evaluate(el => document.activeElement === el));
+        }
+    });
+
+    viewerTest("skips removed pages in both directions after a shorter PDF replaces the original", async t => {
+        const reader = await browser.newPage();
+        t.after(() => reader.close());
+        const pdf = count => [...createTextPdf(...Array(count).fill("BT /F1 12 Tf 72 720 Td (Text) Tj ET"))];
+        await openTestPdf(reader, origin, "recompiled", pdf(5));
+        await reader.evaluate(() => {
+            for (const n of [2, 5, 3, 4, 1]) PDFViewerApplication.pdfLinkService.goToPage(n);
+        });
+        await reader.keyboard.press("Alt+ArrowLeft");
+        await reader.keyboard.press("Alt+ArrowLeft");
+        await reader.evaluate(bytes => {
+            window.__opened = false;
+            window.postMessage({ type: "document.load", filename: "paper.pdf", loadId: 2, data: Uint8Array.from(bytes).buffer,
+                fingerprint: "recompiled", isMissingRevision: false, preserveView: true }, "*");
+        }, pdf(3));
+        await reader.waitForFunction(() => window.__opened);
+        const current = () => reader.evaluate(() => PDFViewerApplication.pdfViewer.currentPageNumber);
+        assert.equal(await current(), 3);
+        await reader.keyboard.press("Alt+ArrowLeft");
+        assert.equal(await current(), 2);
+        await reader.locator("#pageNumber").fill("99");
+        await reader.keyboard.press("Enter");
+        assert.equal(await current(), 2);
+        await reader.keyboard.press("Alt+ArrowRight");
+        assert.equal(await current(), 3);
+        await reader.keyboard.press("Alt+ArrowRight");
+        assert.equal(await current(), 1);
+    });
+
+    viewerTest("keeps the document still while the section picker is open", async t => {
+        const reader = await openFixture(t);
+        await reader.locator("#next").click();
+        const before = await pagePosition(reader);
+        await reader.evaluate(() => window.postMessage({ type: "reader.action", action: "goToSection" }, "*"));
+        const input = reader.getByRole("searchbox");
+        await input.waitFor();
+        await reader.keyboard.press("Control+f");
+        await reader.keyboard.press("Control+=");
+        assert(await reader.locator("#findInput").isHidden());
+        await reader.keyboard.press("Alt+ArrowLeft");
+        await input.dispatchEvent("wheel", { ctrlKey: true, deltaY: -25 });
+        await reader.evaluate(() => {
+            for (const data of [{ type: "reader.setZoom", zoom: 2 }, { type: "reader.action", action: "zoomIn" }]) {
+                window.dispatchEvent(new MessageEvent("message", { data }));
+            }
+        });
+        assert.deepEqual(await pagePosition(reader), before);
+        await reader.keyboard.press("Escape");
+        await input.waitFor({ state: "hidden" });
+        await reader.keyboard.press("Alt+ArrowLeft");
+        assert.equal((await pagePosition(reader)).currentPageNumber, 1);
+    });
+
     viewerTest("routes workbench shortcuts and restores PDF navigation history", async t => {
         const page = await openFixture(t);
         await page.keyboard.press("Control+P");
@@ -1227,6 +1421,23 @@ describe("Copy and navigation", () => {
 });
 
 describe("Reference previews", () => {
+    viewerTest("Escape dismisses a visible preview before closing Find", async t => {
+        const reader = await openFixture(t);
+        await reader.keyboard.press("Control+f");
+        const find = reader.locator("#findInput");
+        await find.waitFor();
+        await reader.evaluate(() => window.postMessage({
+            type: "linkPreview.configure", enabled: true, trigger: "hover", resolutionScale: 1
+        }, "*"));
+        await reader.locator(".academic-citation-link").first().hover();
+        await waitForPreview(reader);
+        await reader.keyboard.press("Escape");
+        assert(await reader.locator(".academic-citation-popup").isHidden());
+        assert(await find.isVisible());
+        await reader.keyboard.press("Escape");
+        assert(await find.isHidden());
+    });
+
     viewerTest("opens an internal link preview in either Control-hover order", async t => {
         const page = await openFixture(t);
         const link = page.locator(".academic-citation-link").first();
@@ -1577,6 +1788,48 @@ describe("SyncTeX", () => {
 });
 
 describe("PDF comparison", () => {
+    viewerTest("keeps zoom and horizontal panning local while syncing vertical scroll and change navigation", async t => {
+        const diff = await browser.newPage({ viewport: { width: 720, height: 560 } });
+        t.after(() => diff.close());
+        await diff.goto(origin + "/__viewer_diff_test__.html");
+        await diff.waitForFunction(() => window.__academicTestMessages.some(m => m.type === "webview.ready"));
+        const paper = text => [...createTextPdf(`BT /F1 18 Tf 180 390 Td (${text}) Tj ET`, "")];
+        await diff.evaluate(([old, next]) => {
+            window.postMessage({ type: "document.load", filename: "paper.pdf", loadId: 1, data: Uint8Array.from(next).buffer,
+                isMissingRevision: false, fingerprint: "diff-zoom", preserveView: false }, "*");
+            window.postMessage({ type: "diff.setEnabled", sessionId: 1, enabled: true, role: "modified",
+                originalData: Uint8Array.from(old).buffer, originalIsMissingRevision: false, modifiedIsMissingRevision: false }, "*");
+        }, [paper("Original"), paper("Modified")]);
+        await diff.locator('.academicPdfDiffRegion[data-page-number="1"]').first().waitFor();
+        const snapshot = () => diff.evaluate(async () => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const { currentScale, container } = PDFViewerApplication.pdfViewer;
+            const scrolls = window.__academicTestMessages.filter(m => m.type === "diff.scroll");
+            return { scale: currentScale, top: container.scrollTop, left: container.scrollLeft, scrolls };
+        });
+        await diff.evaluate(() => window.postMessage({ type: "diff.navigate", sessionId: 1, direction: "next" }, "*"));
+        await diff.waitForFunction(() => window.__academicTestMessages.some(m => m.type === "diff.scroll"));
+        const before = await snapshot();
+        await diff.mouse.move(520, 450);
+        await diff.keyboard.down("Control");
+        await diff.mouse.wheel(0, -80);
+        await diff.keyboard.up("Control");
+        await diff.waitForFunction(scale => PDFViewerApplication.pdfViewer.currentScale > scale, before.scale);
+        const zoomed = await snapshot();
+        assert(zoomed.top > before.top);
+        assert.deepEqual(zoomed.scrolls, before.scrolls);
+        await diff.evaluate(() => window.postMessage({ type: "reader.setZoom", zoom: 2 }, "*"));
+        await diff.waitForFunction(() => PDFViewerApplication.pdfViewer.currentScale === 2
+            && PDFViewerApplication.pdfViewer.getPageView(0).renderingState === 3);
+        await diff.evaluate(() => { PDFViewerApplication.pdfViewer.container.scrollLeft = 120; });
+        const panned = await snapshot();
+        assert.equal(panned.left, 120);
+        assert.deepEqual(panned.scrolls, before.scrolls);
+        await diff.mouse.wheel(0, 90);
+        await diff.waitForFunction(top => PDFViewerApplication.pdfViewer.container.scrollTop > top, panned.top);
+        assert((await snapshot()).scrolls.length > before.scrolls.length);
+    });
+
     viewerTest("aligns textless pages and retains a graphic change after an insertion", async t => {
         const diff = await browser.newPage();
         t.after(() => diff.close());
@@ -1696,6 +1949,31 @@ describe("PDF comparison", () => {
         assert.deepEqual(await retainedImages(), { original: 0, visible: 1 });
     });
 
+    viewerTest("zoom cancels a scroll waiting for page alignment with highlights off", async t => {
+        const diff = await browser.newPage({ viewport: { width: 720, height: 480 } });
+        t.after(() => diff.close());
+        await diff.goto(origin + "/__viewer_diff_test__.html");
+        await diff.waitForFunction(() => window.__academicTestMessages.some(m => m.type === "webview.ready"));
+        await diff.evaluate(async path => {
+            window.addEventListener("academic-pdf-document-loaded", e => { window.__opened = e.detail.available; }, { once: true });
+            window.postMessage({ type: "document.load", loadId: 1, filename: "paper.pdf",
+                data: await (await fetch(path)).arrayBuffer(), fingerprint: "pending-scroll", isMissingRevision: false,
+                preserveView: false }, "*");
+        }, fixturePath);
+        await diff.waitForFunction(() => window.__opened);
+        await diff.evaluate(() => { PDFViewerApplication.pdfViewer.container.scrollTop = 120; });
+        await diff.waitForFunction(() => window.__academicTestMessages.some(m => m.type === "diff.requestAlignment"));
+        await diff.evaluate(() => {
+            window.postMessage({ type: "reader.action", action: "zoomIn" }, "*");
+            window.postMessage({ type: "diff.alignmentSource", loadId: 1, data: new ArrayBuffer(0) }, "*");
+        });
+        await diff.waitForFunction(() => PDFViewerApplication.pdfViewer.container.scrollTop > 120);
+        await diff.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await diff.evaluate(() => window.__academicTestMessages.some(m => m.type === "diff.scroll")), false);
+        await diff.evaluate(() => { PDFViewerApplication.pdfViewer.container.scrollTop += 60; });
+        await diff.waitForFunction(() => window.__academicTestMessages.some(m => m.type === "diff.scroll"));
+    });
+
     viewerTest("a delayed alignment cannot scroll a replacement PDF", async t => {
         const diff = await browser.newPage();
         t.after(() => diff.close());
@@ -1804,6 +2082,39 @@ describe("PDF comparison", () => {
 });
 
 describe("Wheel zoom and reload", () => {
+    viewerTest("keeps the reading position when an earlier page changes height on reload", async t => {
+        const reader = await browser.newPage();
+        t.after(() => reader.close());
+        const pdf = height => [...createPdfFromObjects([
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n",
+            `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 ${height}] >>\nendobj\n`,
+            "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n"
+        ])];
+        await openTestPdf(reader, origin, "layout-change", pdf(792));
+        await reader.evaluate(() => {
+            const viewer = PDFViewerApplication.pdfViewer;
+            viewer.currentScaleValue = "2";
+            viewer.currentPageNumber = 2;
+            viewer.container.scrollBy(120, 240);
+            viewer.update();
+        });
+        const position = () => reader.evaluate(() => {
+            const viewer = PDFViewerApplication.pdfViewer;
+            const { left, top } = viewer.getPageView(1).div.getBoundingClientRect();
+            return { page: viewer.currentPageNumber, left, top };
+        });
+        const before = await position();
+        assert.equal(before.page, 2);
+        await reader.evaluate(bytes => {
+            window.__opened = false;
+            window.postMessage({ type: "document.load", filename: "paper.pdf", loadId: 2, data: Uint8Array.from(bytes).buffer,
+                fingerprint: "layout-change", isMissingRevision: false, preserveView: true }, "*");
+        }, pdf(1500));
+        await reader.waitForFunction(() => window.__opened);
+        assert.deepEqual(await position(), before);
+    });
+
     viewerTest("preserves the current layout and wheel zoom through a PDF reload", async t => {
         const page = await openFixture(t);
         await page.evaluate(() => {

@@ -5,7 +5,8 @@
 Open a PDF up to 512 MiB in VS Code. To switch from another viewer, right-click the editor tab and choose **Reopen Editor With… → Academic PDF Viewer**. For first-time setup or switching builds, see [Installation](#installation).
 
 - **Move around a paper.** Enter a page number or label, pick a thumbnail, or search the document outline by section title. After following a link, use **PDF: Navigate Back** to return to the position you were reading. A narrow sidebar closes when you choose a thumbnail or section.
-- **Fit the page.** Choose **More → Page Width**, or click the zoom percentage in the status bar for more choices. The editor title has zoom buttons. Wheel zoom follows the pointer while the page can scroll horizontally and keeps narrower pages centered.
+- **Adjust the view.** Choose **More → Page Width** to fit the page, or click the zoom percentage in the status bar for more choices. A centered page stays centered when you use the zoom controls, resize the editor, or toggle the sidebar. If you pan to one column, the reader keeps that view. Wheel zoom follows the pointer while the page is wider than the reading area.
+- **Recenter the page.** Choose **More → Center Horizontally**, press **Alt+Home** (**Option+Home** on macOS), or run **PDF: Center Horizontally**. Your zoom level, vertical position, and navigation history stay the same.
 - **Read on dark paper.** Choose **More → Dark paper** in a regular PDF tab. Chart backgrounds and labels take on the paper colors. Photos, color bars, and recognized heatmap grids are dimmed to preserve their tonal scale. Choose the same item again to restore the original colors.
 - **Resume reading.** Switching tabs preserves the search, current match, sidebar, and navigation history. Reopening a PDF restores its zoom, scrolling mode, and spread layout. After recompiling a paper, use **PDF: Reload** to refresh it, or enable automatic reload in [Settings](#settings).
 - **Print.** Choose **More → Print**. The reader displays existing annotations and filled form values in read-only mode. PDF JavaScript is disabled.
@@ -18,7 +19,7 @@ Previews work on citations, figures, equations, and sections that link to a dest
 - **With the keyboard.** Press **Tab** until the link has focus, then hold **Ctrl** to preview it. Release **Ctrl** and press **Enter** to follow the link.
 - **Without a modifier.** Set `academicPdfViewer.linkPreview.trigger` to `hover`. Pause over a link or focus it with **Tab**. If you dismiss the preview with **Esc**, move off the link and back to reopen it.
 
-Move the pointer into the preview before releasing the modifier to keep it open. Scroll the excerpt below the image to read a long caption. Use **Copy excerpt** to copy all of it, or select and copy just the words you need. Press **Esc** or click outside to dismiss the preview.
+Move the pointer into the preview before releasing the modifier to keep it open. Scroll the excerpt below the image to read a long caption. Use **Copy excerpt** to copy all of it, or select and copy just the words you need. Press **Esc** or click outside to dismiss the preview. If Find is also open, press **Esc** again to close it.
 
 To use a different key, set `academicPdfViewer.linkPreview.trigger` to `alt` (Option on macOS), `shift`, or `meta` (Command on macOS). Changes apply to open PDF tabs. Use **PDF: Toggle Link Preview** to turn previews on or off.
 
@@ -46,7 +47,9 @@ These defaults apply when the PDF editor has focus. Open the Command Palette wit
 | Find in the PDF | Ctrl+F | Cmd+F |
 | PDF: Find Next | F3 | Cmd+G |
 | PDF: Find Previous | Shift+F3 | Cmd+Shift+G |
+| Zoom the PDF in / out | Ctrl+= / Ctrl+- | Cmd+= / Cmd+- |
 | Zoom around the pointer | Ctrl + wheel | Cmd + wheel |
+| PDF: Center Horizontally | Alt+Home | Option+Home |
 | Copy selected text | Ctrl+C | Cmd+C |
 | PDF: Toggle Diff Highlights (Beta) | Ctrl+Alt+D | Cmd+Option+D |
 
@@ -110,7 +113,9 @@ Highlights are off when the comparison opens. Choose **PDF Diff: Show Highlights
 
 ![Side-by-side PDF comparison of the Index and Working Tree with changed regions highlighted](https://raw.githubusercontent.com/VeriTas-arch/academic-pdf-viewer/main/image/git_diff.png)
 
-Use the title-bar arrows or **PDF Diff: Previous Change** and **PDF Diff: Next Change** to move between changes. Scrolling is synchronized and each side has its own zoom. With highlights enabled, the viewer compares all pages of short PDFs and prioritizes visible and nearby pages in longer PDFs. After a file or Git revision changes, **PDF: Reload** refreshes both sides.
+Scroll vertically to keep the two revisions aligned. Zooming, panning horizontally, or using **PDF: Center Horizontally** moves only the side you are reading.
+
+Use the title-bar arrows or **PDF Diff: Previous Change** and **PDF Diff: Next Change** to move between changes. With highlights enabled, the viewer compares all pages of short PDFs and prioritizes visible and nearby pages in longer PDFs. After a file or Git revision changes, **PDF: Reload** refreshes both sides.
 
 If a **modified** PDF opens in one pane, choose **Open Changes** or enable `git.openDiffOnClick`. If comparison still fails, check that Git is available, confirm the Beta is installed, and [restart VS Code with the proposal enabled](#install-the-beta). Check the [release notes for your Beta](https://github.com/VeriTas-arch/academic-pdf-viewer/releases) for tested VS Code versions.
 

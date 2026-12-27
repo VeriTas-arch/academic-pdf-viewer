@@ -2,7 +2,7 @@ export const MAX_PDF_BYTES = 512 * 1024 * 1024;
 export const PDF_RANGE_CHUNK_BYTES = 64 * 1024;
 export const PDF_RANGE_FRAME_BYTES = 512 * 1024;
 export const PDF_RANGE_CONCURRENCY = 4;
-export const readerActions = ['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut'];
+export const readerActions = ['goToPage', 'goToSection', 'findNext', 'findPrevious', 'zoomIn', 'zoomOut', 'centerHorizontally'];
 export function sanitizePdfDiffChanges(changes) {
     return changes.map(change => ({
         regions: change.regions.map(region => ({

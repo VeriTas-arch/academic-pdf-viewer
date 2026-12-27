@@ -129,6 +129,10 @@ import { PreviewTimer, SCALE_RENDER_DEBOUNCE_MS } from "./citationPreviewTimer.j
                     this._usedAltForPreview = false;
                 }
                 if (event.key === "Escape" && this._hoveredPreview) {
+                    if (this._popup.open) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                    }
                     if (this._modifierKey === null) {
                         // Keep the hover target until the pointer leaves the dismissed link.
                         this._hidePopup();

@@ -30,10 +30,16 @@ import { installDarkPaper } from "./darkPaper.js";
     let backStack = [];
     let forwardStack = [];
     function resetHistory(state) {
-        backStack = state?.back ?? [];
-        forwardStack = state?.forward ?? [];
+        // A recompiled PDF keeps its file fingerprint even if pages were removed.
+        const pages = window.PDFViewerApplication.pdfViewer.pagesCount;
+        const exists = (point) => point.pageNumber <= pages;
+        backStack = state?.back.filter(exists) ?? [];
+        forwardStack = state?.forward.filter(exists) ?? [];
     }
     function restoreHistoryEntry(direction) {
+        if (!fingerprint || document.querySelector("dialog[open]")) {
+            return;
+        }
         const from = direction === "back" ? backStack : forwardStack;
         const to = direction === "back" ? forwardStack : backStack;
         const destination = from.pop();
@@ -114,6 +120,9 @@ import { installDarkPaper } from "./darkPaper.js";
     }
     function handleNavigationMessage(data) {
         const app = window.PDFViewerApplication;
+        if ((data.type === "reader.action" || data.type === "reader.setZoom") && document.querySelector("dialog[open]")) {
+            return;
+        }
         if (data.type === "reader.action" && app.pdfDocument) {
             if (data.action === "goToPage") {
                 const field = document.querySelector("#pageNumber");
@@ -124,16 +133,21 @@ import { installDarkPaper } from "./darkPaper.js";
                 showSectionPicker(app);
             }
             else if (data.action === "findNext" || data.action === "findPrevious") {
-                if (!document.querySelector("dialog[open]")) {
-                    pdfjsAdapter.repeatFind(app, data.action === "findPrevious");
-                }
+                pdfjsAdapter.repeatFind(app, data.action === "findPrevious");
+            }
+            else if (data.action === "centerHorizontally") {
+                centerHorizontally(app.pdfViewer);
             }
             else {
                 document.getElementById(data.action + "Button")?.click();
             }
         }
         else if (data.type === "reader.setZoom" && app.pdfDocument) {
+            const centered = isCentered(app.pdfViewer);
             app.pdfViewer.currentScaleValue = String(data.zoom);
+            if (centered) {
+                centerHorizontally(app.pdfViewer);
+            }
         }
         else if (data.type === "navigation.configure") {
             defaultAltShortcuts = data.defaultAltShortcuts;
@@ -153,6 +167,15 @@ import { installDarkPaper } from "./darkPaper.js";
     function handleViewerShortcutBoundary(event) {
         const key = event.key.toLowerCase();
         const primaryModifier = event.ctrlKey || event.metaKey;
+        if (primaryModifier && !event.altKey && (key === "=" || key === "+" || key === "-")
+            && window.PDFViewerApplication?.pdfDocument) {
+            // Let the PDF toolbar handle the key once. Otherwise VS Code also zooms the workbench.
+            consumeEvent(event);
+            if (!document.querySelector("dialog[open]")) {
+                document.getElementById(key === "-" ? "zoomOutButton" : "zoomInButton")?.click();
+            }
+            return;
+        }
         if (primaryModifier && !event.altKey && key === "p") {
             if (!event.repeat) {
                 vscodeApi.postMessage({
@@ -233,6 +256,85 @@ import { installDarkPaper } from "./darkPaper.js";
             direction
         });
     }
+    function horizontalOffset(viewer, width = viewer.container.clientWidth) {
+        const { container } = viewer;
+        if (viewer.isInPresentationMode || container.scrollWidth <= width) {
+            return 0;
+        }
+        const page = viewer.getPageView(viewer.currentPageNumber - 1)?.div.getBoundingClientRect();
+        if (!page?.width) {
+            return 0;
+        }
+        const center = container.getBoundingClientRect().left + container.clientLeft + width / 2;
+        return page.left + page.width / 2 - center;
+    }
+    let observedWidth;
+    let observedLeft;
+    let centeredLeft;
+    function isCentered(viewer) {
+        // A zoom command can arrive before ResizeObserver. Test against the last layout,
+        // allowing for a wider split clamping scrollLeft at the new right edge.
+        const { container } = viewer;
+        const width = container.clientWidth;
+        const atRightEdge = Math.abs(container.scrollWidth - width - container.scrollLeft) <= 1;
+        const clipped = width > observedWidth && atRightEdge ? Math.max(0, observedLeft - container.scrollLeft) : 0;
+        return Math.abs(horizontalOffset(viewer, observedWidth || width) - clipped) <= 1;
+    }
+    function centerHorizontally(viewer) {
+        const left = horizontalOffset(viewer);
+        if (Math.abs(left) > 0.5) {
+            viewer.container.scrollBy({ left, behavior: "instant" });
+        }
+        centeredLeft = viewer.container.scrollLeft;
+    }
+    function preserveHorizontalCenter({ pdfViewer: viewer, eventBus }) {
+        // Measure before PDF.js handles a toolbar action. Wheel zoom has its own pointer anchor.
+        for (const id of ["zoomInButton", "zoomOutButton", "scaleSelect"]) {
+            const control = document.getElementById(id);
+            const event = id === "scaleSelect" ? "change" : "click";
+            let centered = false;
+            control.addEventListener(event, () => { centered = isCentered(viewer); }, true);
+            control.addEventListener(event, () => {
+                if (centered) {
+                    centerHorizontally(viewer);
+                }
+            });
+        }
+        const { container } = viewer;
+        observedWidth = container.clientWidth;
+        observedLeft = container.scrollLeft;
+        container.addEventListener("scroll", () => {
+            if (observedLeft !== container.scrollLeft && observedWidth === container.clientWidth) {
+                observedLeft = container.scrollLeft;
+                if (observedLeft !== centeredLeft) {
+                    centeredLeft = undefined;
+                }
+            }
+        }, { passive: true });
+        new ResizeObserver(() => {
+            const width = container.clientWidth;
+            if (width && observedWidth && width !== observedWidth && isCentered(viewer)) {
+                centerHorizontally(viewer);
+            }
+            observedWidth = width;
+            observedLeft = container.scrollLeft;
+        }).observe(container);
+        for (const event of ["pagesdestroy", "scalechanging", "scrollmodechanged", "spreadmodechanged"]) {
+            eventBus.on(event, () => { centeredLeft = undefined; });
+        }
+        eventBus.on("pagechanging", () => {
+            // In a single vertical column the next page shares the same horizontal center.
+            if (viewer.scrollMode !== 0 || viewer.spreadMode !== 0) {
+                centeredLeft = undefined;
+            }
+        });
+        // Canvas rounding can change the width of this page or a previous one in horizontal mode.
+        eventBus.on("pagerendered", () => {
+            if (centeredLeft !== undefined && centeredLeft === container.scrollLeft) {
+                centerHorizontally(viewer);
+            }
+        });
+    }
     function handleWheel(event) {
         if (event.target instanceof Element
             && event.target.closest(".academic-citation-popup.is-open")) {
@@ -243,7 +345,7 @@ import { installDarkPaper } from "./darkPaper.js";
             return;
         }
         consumeEvent(event);
-        if (document.hidden || !event.deltaY) {
+        if (document.hidden || !event.deltaY || document.querySelector("dialog[open]")) {
             return;
         }
         const { clientX, clientY } = event;
@@ -341,6 +443,7 @@ import { installDarkPaper } from "./darkPaper.js";
     }
     function initialize(app) {
         configureFindBar();
+        preserveHorizontalCenter(app);
         const sidebar = document.getElementById("viewsManagerContent");
         sidebar.addEventListener("click", closeNarrowSidebar, true);
         sidebar.addEventListener("keydown", closeNarrowSidebar, true);
@@ -355,25 +458,39 @@ import { installDarkPaper } from "./darkPaper.js";
             primaryFileTools.nextElementSibling.remove();
         }
         primaryFileTools?.remove();
-        const fitWidth = document.createElement("button");
-        fitWidth.id = "academicFitWidth";
-        fitWidth.type = "button";
-        fitWidth.className = "toolbarButton labeled";
-        const label = document.createElement("span");
-        label.dataset.l10nId = "pdfjs-page-scale-width";
-        fitWidth.append(label);
-        fitWidth.addEventListener("click", () => {
-            app.pdfViewer.currentScaleValue = "page-width";
-            document.getElementById("secondaryToolbarToggleButton")?.click();
-            app.pdfViewer.container.focus({ preventScroll: true });
-        });
-        document.getElementById("secondaryToolbarButtonContainer")?.prepend(fitWidth);
         if (!config.diffRole) {
             installDarkPaper(app, darkPaper, value => {
                 darkPaper = value;
                 saveReaderState();
             });
         }
+        const menu = document.getElementById("secondaryToolbarButtonContainer");
+        const fitWidth = document.createElement("button");
+        fitWidth.id = "academicFitWidth";
+        const label = document.createElement("span");
+        label.dataset.l10nId = "pdfjs-page-scale-width";
+        fitWidth.append(label);
+        const center = document.createElement("button");
+        center.id = "academicCenterHorizontally";
+        center.setAttribute("aria-label", "Center Horizontally");
+        const shortcut = document.createElement("kbd");
+        shortcut.textContent = navigator.platform.startsWith("Mac") ? "Option+Home" : "Alt+Home";
+        center.append("Center Horizontally", shortcut);
+        for (const button of [fitWidth, center]) {
+            button.type = "button";
+            button.className = "toolbarButton labeled";
+            button.addEventListener("click", () => {
+                if (button === fitWidth) {
+                    app.pdfViewer.currentScaleValue = "page-width";
+                }
+                else {
+                    centerHorizontally(app.pdfViewer);
+                }
+                document.getElementById("secondaryToolbarToggleButton")?.click();
+                app.pdfViewer.container.focus({ preventScroll: true });
+            });
+        }
+        menu.prepend(fitWidth, center);
         pdfjsAdapter.interceptNavigation(app, recordDeparture);
         app.eventBus.on("pagesinit", () => {
             fingerprint = undefined;

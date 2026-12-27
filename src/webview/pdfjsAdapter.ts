@@ -435,7 +435,8 @@ export const pdfjsAdapter = {
 
     interceptNavigation(app: PdfJsApplication, recordDeparture: () => void): void {
         const linkService = app.pdfLinkService;
-        for (const method of ["goToDestination", "goToPage", "setHash"] as const) {
+        // goToPage reaches _setCurrentPageNumber below only after PDF.js validates the page or label.
+        for (const method of ["goToDestination", "setHash"] as const) {
             const navigate = linkService[method].bind(linkService);
             linkService[method] = (...args) => {
                 recordDeparture();
